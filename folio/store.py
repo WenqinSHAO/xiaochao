@@ -1,0 +1,300 @@
+"""One local manuscript. Each mutation and its evidence share a transaction."""
+import json
+import re
+import sqlite3
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from uuid import uuid4
+
+from .context import command_context, model_context
+
+KINDS = {"p", "h1", "h2", "bullet", "number", "note"}
+ACTIVE = {"working", "ready", "conflict"}
+
+
+class Invalid(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise Invalid(message)
+
+
+def uid():
+    return uuid4().hex
+
+
+def dump(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def line(text):
+    return isinstance(text, str) and not any(c in text for c in "\r\n\x00")
+
+
+def validate(doc):
+    require(isinstance(doc, list) and doc, "A document needs a block.")
+    ids = set()
+    for b in doc:
+        require(isinstance(b, dict) and set(b) == {"id", "kind", "text"}
+                and isinstance(b["id"], str) and re.fullmatch("[a-zA-Z0-9_-]{1,64}", b["id"])
+                and b["id"] not in ids and isinstance(b["kind"], str)
+                and b["kind"] in KINDS and line(b["text"]), "Invalid or duplicate block.")
+        ids.add(b["id"])
+    dump(doc).encode()
+
+
+def block(doc, target):
+    return next((b for b in doc if b["id"] == target), None)
+
+
+def prepare_request(data, doc):
+    mode, target = data["mode"], data.get("target")
+    require(mode in ("discuss", "revise", "command"), "Unknown mode.")
+    prompt = data["prompt"].strip()
+    require(len(prompt) <= 12000, "Enter a shorter instruction.")
+    base = block(doc, target)
+    run = dict(mode=mode, target=target, base=base, prompt=prompt)
+    if mode == "command":
+        command = block(doc, data.get("commandId"))
+        require(target is None and command and command["kind"] == "note", "Choose a command line.")
+        match = re.fullmatch(r"@(now|todo|tdodo)\s+(.+)", command["text"].rstrip(), re.I)
+        require(match and match[1].lower().replace("tdodo", "todo") == data["shortcut"]
+                and match[2].strip() == prompt, "The command line changed.")
+        run["commandId"] = command["id"]
+        run["context"] = command_context(doc, command, prompt, data.get("detached", False))
+    else:
+        if target is not None or mode == "revise":
+            require(base and base["kind"] != "note", "Choose a manuscript block.")
+        run["context"] = {"paragraph": base["text"]} if base else {}
+    run["modelContext"] = model_context(run)
+    return run
+
+
+def preview(data):
+    # Only the attached working block is needed. Never persist an unsent draft.
+    doc = [] if data["passage"] is None else [data["passage"]]
+    if doc:
+        validate(doc)
+    return prepare_request(data, doc)["modelContext"]
+
+
+def event(run, status):
+    run["status"] = status
+    run["events"].append({"status": status, "at": time.time()})
+
+
+def get_run(db, key):
+    row = db.execute("SELECT data FROM runs WHERE id=?", (key,)).fetchone()
+    require(row, "Unknown request.")
+    return json.loads(row[0])
+
+
+def put(db, run):
+    db.execute("INSERT INTO runs VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+               (run["id"], dump(run)))
+
+
+def runs(db):
+    return [json.loads(row[0]) for row in db.execute("SELECT data FROM runs ORDER BY rowid")]
+
+
+def head(db):
+    rev, data = db.execute("SELECT id,doc FROM revisions ORDER BY id DESC LIMIT 1").fetchone()
+    return rev, json.loads(data)
+
+
+def revision(db, doc, actor, action, run=None):
+    row = db.execute("SELECT max(id) FROM revisions").fetchone()
+    return db.execute("INSERT INTO revisions(parent,at,actor,action,run,doc) VALUES (?,?,?,?,?,?)",
+                      (row[0], time.time(), actor, action, run, dump(doc))).lastrowid
+
+
+class Store:
+    def __init__(self, path, demo=False):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.transaction() as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS revisions(
+                       id INTEGER PRIMARY KEY, parent INTEGER, at REAL, actor TEXT,
+                       action TEXT, run TEXT, doc TEXT)""")
+            db.execute("CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, data TEXT)")
+            if not db.execute("SELECT 1 FROM revisions").fetchone():
+                fixture = Path(__file__).resolve().parents[1] / "fixtures/ferry.json"
+                doc = json.loads(fixture.read_text()) if demo else [{"kind": "p", "text": ""}]
+                revision(db, [dict(b, id=uid()) for b in doc], "Folio", "Created")
+            for r in runs(db):
+                if r["status"] == "working":
+                    event(r, "interrupted")
+                    put(db, r)
+
+    @contextmanager
+    def transaction(self):
+        db = sqlite3.connect(self.path, timeout=8)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def state(self, history=False):
+        with self.transaction() as db:
+            rev, doc = head(db)
+            result = dict(rev=rev, doc=doc, runs=runs(db))
+            if history:
+                db.row_factory = sqlite3.Row
+                result["history"] = [dict(row, doc=json.loads(row["doc"]))
+                                     for row in db.execute("SELECT * FROM revisions ORDER BY id DESC")]
+            return result
+
+    def change(self, data, adapter):
+        """Check the client version, flush pending input, then act on the latest text."""
+        op = data["op"]
+        with self.transaction() as db:
+            rev, doc = head(db)
+            if op in ("accept", "reject", "cancel"):
+                r = get_run(db, data["id"])
+                if r["status"] not in ACTIVE:
+                    return {"rev": rev, "run": r, "duplicate": True}
+            require(data["rev"] == rev, "Another tab saved changes. Copy your unsaved text before reloading.")
+            incoming = data["doc"]
+            validate(incoming)
+            current = next((r for r in reversed(runs(db)) if r["status"] in ACTIVE), None)
+            if doc != incoming:
+                action = data.get("action", "Edited")
+                require(action in ("Edited", "Undo", "Redo"), "Invalid action.")
+                rev = revision(db, incoming, "You", action)
+                doc = incoming
+            if current and current["mode"] == "revise" and (
+                block(doc, current["target"]) != current["base"] or data.get("touched") == current["id"]
+            ):
+                current["overlap"] = True
+                if current["status"] == "ready":
+                    event(current, "conflict")
+                put(db, current)
+
+            if op == "save":
+                return dict(rev=rev, run=current)
+            if op in ("start", "queue"):
+                require(op == "queue" or not current, "Finish the open request first.")
+                shortcut = data.get("shortcut")
+                if op == "queue" or shortcut is not None or data["mode"] == "command":
+                    require(data["mode"] in ("command", "discuss") and shortcut in ("now", "todo"),
+                            "Invalid command.")
+                    require(op == "queue" or shortcut == "now", "To-dos must be queued.")
+                r = prepare_request(data, doc)
+                require(r["prompt"], "Enter an instruction.")
+                r.update(id=uid(), baseRev=rev, events=[], adapter=adapter, appVersion="0.1")
+                if shortcut:
+                    r["shortcut"] = shortcut
+                event(r, "queued" if op == "queue" else "working")
+                put(db, r)
+                return dict(rev=rev, run=r)
+            if op in ("run-task", "dismiss"):
+                r = get_run(db, data["id"])
+                require(r["status"] == "queued" and r["mode"] in ("discuss", "command"), "Task is already closed.")
+                if op == "run-task":
+                    require(not current, "Finish the open request first.")
+                    # Preserve the exact excerpt and request prepared when the task was written.
+                    r.update(adapter=adapter, dispatchRev=rev)
+                    event(r, "working")
+                else:
+                    event(r, "dismissed")
+                put(db, r)
+                return dict(rev=rev, run=r)
+            require(op in ("accept", "reject", "cancel"), "Unknown action. Restart Folio to load the latest version.")
+            require(current and current["id"] == data["id"], "Request is closed.")
+            r = current
+            if op == "accept":
+                if r["status"] == "conflict":
+                    return dict(rev=rev, run=r)
+                require(r["status"] == "ready" and block(doc, r["target"]) == r["base"],
+                        "No matching proposal.")
+                text = data["text"]
+                require(line(text) and text.strip(), "Enter one nonempty paragraph.")
+                b = block(doc, r["target"])
+                adjusted = text != r["proposal"]
+                automatic = data.get("automatic", False)
+                require(not automatic or (r.get("insertId") and r["target"] == r.get("commandId")
+                                          and not adjusted),
+                        "Only an unchanged insertion can be accepted automatically.")
+                if r.get("insertId"):
+                    require(not block(doc, r["insertId"]), "Insertion already exists.")
+                    doc.insert(doc.index(b)+1, dict(id=r["insertId"], kind="p", text=text))
+                    r["automatic"] = bool(automatic)
+                else:
+                    require(text != b["text"], "The wording is unchanged.")
+                    b["text"] = text
+                event(r, "adjusted" if adjusted else "accepted")
+                r["final"] = text
+                decision = "Edited and accepted" if adjusted else "Accepted"
+                if automatic:
+                    decision = "Inserted after countdown"
+                r["revision"] = rev = revision(db, doc, "You + " + r["adapter"] if adjusted else r["adapter"],
+                                               decision, r["id"])
+            elif op == "cancel":
+                # A user can hit Stop while the completed reply is in transit.
+                event(r, "cancelled")
+            elif op == "reject":
+                require(r["status"] in ("ready", "conflict"), "No proposal to reject.")
+                event(r, "rejected")
+            else:
+                raise Invalid("Unknown action.")
+            put(db, r)
+            return dict(rev=rev, run=r)
+
+    def _resolve_command(self, db, run, result):
+        require(isinstance(result, dict) and set(result) == {"operation", "target", "text"},
+                "Invalid command reply.")
+        op, target = result["operation"], result["target"]
+        run["operation"] = op
+        if op == "answer":
+            require(target == "", "Answers cannot target text.")
+            run["mode"] = "discuss"
+            return {"answer": result["text"]}
+        supplied = block(run["context"]["blocks"], target)
+        require((op == "replace" and supplied) or
+                (op == "insert" and (supplied or target == run["commandId"])),
+                "The proposed edit is outside the supplied text.")
+        # Bind the chosen ID to the original snapshot, even after a queued task
+        # has waited through intervening edits. Never rebase by matching text.
+        original = db.execute("SELECT doc FROM revisions WHERE id=?", (run["baseRev"],)).fetchone()
+        base = block(json.loads(original[0]), target)
+        run.update(mode="revise", target=target, base=base)
+        if op == "insert":
+            run["insertId"] = uid()
+        if block(head(db)[1], target) != base:
+            run["overlap"] = True
+        return result
+
+    def update(self, key, *, result=None, error=None, metadata=None):
+        with self.transaction() as db:
+            r = get_run(db, key)
+            if r["status"] != "working":
+                return
+            if metadata:
+                r.update({k: v for k, v in metadata.items() if k in ("thread", "turn", "model")})
+            if error:
+                event(r, "failed")
+                r["error"] = error
+            elif result is not None:
+                if r["mode"] == "command":
+                    result = self._resolve_command(db, r, result)
+                if r["mode"] == "discuss":
+                    require(isinstance(result, dict) and set(result) == {"answer"}
+                            and isinstance(result["answer"], str) and result["answer"].strip(),
+                            "Invalid discussion reply.")
+                    r["answer"] = result["answer"]
+                    event(r, "answered")
+                else:
+                    require(isinstance(result, dict) and set(result) == {"target", "operation", "text"}
+                            and result["target"] == r["target"]
+                            and result["operation"] == ("insert" if r.get("insertId") else "replace")
+                            and line(result["text"]) and result["text"].strip()
+                            and result["text"] != r["base"]["text"], "Invalid or unchanged proposal.")
+                    r["proposal"] = result["text"]
+                    event(r, "conflict" if r.get("overlap") else "ready")
+            put(db, r)

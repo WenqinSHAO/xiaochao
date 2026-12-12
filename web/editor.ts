@@ -1,0 +1,392 @@
+import { Schema, Node, Fragment, Slice } from "prosemirror-model";
+import { EditorState, Plugin, Transaction, Command, TextSelection } from "prosemirror-state";
+import { EditorView, Decoration, DecorationSet } from "prosemirror-view";
+import { baseKeymap, chainCommands, splitBlockAs } from "prosemirror-commands";
+import { keymap } from "prosemirror-keymap";
+import {
+  history,
+  undo,
+  redo,
+  closeHistory,
+  undoDepth,
+  redoDepth,
+  isHistoryTransaction,
+} from "prosemirror-history";
+import { $, el, button } from "./ui";
+
+export type Block = { kind: string; id: string; text: string };
+export type Shortcut = {
+  kind: "now" | "todo";
+  commandId: string;
+  instruction: string;
+};
+const uuid = () => crypto.randomUUID();
+const schema = new Schema({
+  nodes: {
+    doc: { content: "block+" },
+    block: {
+      content: "text*",
+      attrs: { id: { default: null }, kind: { default: "p" } },
+      toDOM(n) {
+        const k = n.attrs.kind;
+        return [k === "h1" || k === "h2" ? k : "p", { "data-kind": k, "data-id": n.attrs.id }, 0];
+      },
+    },
+    text: { inline: true },
+  },
+});
+function make(b: Block) {
+  return schema.node("block", { id: b.id, kind: b.kind }, b.text ? schema.text(b.text) : undefined);
+}
+function blocks(doc: Node) {
+  const out: Block[] = [];
+  doc.forEach((n) => out.push({ kind: n.attrs.kind, id: n.attrs.id, text: n.textContent }));
+  return out;
+}
+
+export function editor(
+  initial: Block[],
+  ui: {
+    change: (action: string) => void;
+    flush: () => void;
+    select: () => void;
+    revise: () => void;
+    shortcut: (command: Shortcut) => void;
+    shortcutHint: (command: Shortcut) => string;
+    shortcutBlocked: (command: Shortcut) => string;
+    decorations: (doc: Node) => Decoration[];
+  },
+) {
+  let view: EditorView;
+  const current = () => view.state.selection.$from.parent.attrs;
+  const refresh = () => view.dispatch(view.state.tr.setMeta("addToHistory", false));
+  const get = () => blocks(view.state.doc);
+  function format(kind: string) {
+    const tr = view.state.tr;
+    const { from, to } = tr.selection;
+    tr.doc.nodesBetween(from, to, (n, pos) => {
+      if (n.isBlock && n.attrs.kind !== kind) tr.setNodeAttribute(pos, "kind", kind);
+    });
+    view.dispatch(closeHistory(tr));
+    view.focus();
+    return true;
+  }
+  function toggle(kind: string) {
+    return format(current().kind === kind ? "p" : kind);
+  }
+  // Only a freshly edited paragraph can become a command. Loading, pasting,
+  // accepting a suggestion or replaying undo history never arms a shortcut.
+  let typedBlock: string | null = null;
+  const choices = [
+    ["@now", "Do this now"],
+    ["@todo", "Save for later"],
+  ];
+  let menuIndex = 0,
+    dismissed = false;
+  function commandLine(s: EditorState) {
+    const { $from, empty } = s.selection;
+    const node = $from.parent;
+    return empty &&
+      node.attrs.id === typedBlock &&
+      node.attrs.kind === "p" &&
+      $from.parentOffset === node.content.size
+      ? node.textContent
+      : "";
+  }
+  function options(s: EditorState) {
+    const line = commandLine(s).toLowerCase();
+    if (!line || dismissed || !line.startsWith("@")) return [];
+    return choices.filter(([name]) => name.startsWith(line));
+  }
+  function choose(s: EditorState, index: number) {
+    const option = options(s)[index];
+    if (!option || view.composing) return false;
+    const { $from } = s.selection;
+    view.dispatch(s.tr.insertText(option[0] + " ", $from.start(), $from.end()).scrollIntoView());
+    view.focus();
+    return true;
+  }
+  const moveOption =
+    (direction: number): Command =>
+    (s) => {
+      const count = options(s).length;
+      if (!count || view.composing) return false;
+      menuIndex = (menuIndex + direction + count) % count;
+      refresh();
+      return true;
+    };
+  function shortcut(s: EditorState): Shortcut | null {
+    const line = commandLine(s).trimEnd();
+    const match = /^@(now|todo|tdodo)(?:\s+(.+))?$/i.exec(line);
+    if (!match) return null;
+    const { $from } = s.selection;
+    return {
+      kind: match[1].toLowerCase() === "now" ? "now" : "todo",
+      instruction: match[2]?.trim() || "",
+      commandId: $from.parent.attrs.id,
+    };
+  }
+  const submitShortcut: Command = (s, dispatch) => {
+    if (view.composing) return false;
+    if (options(s).length) return choose(s, menuIndex);
+    const command = shortcut(s);
+    if (!command) return false;
+    if (!dispatch || ui.shortcutBlocked(command)) return true;
+    const { $from } = s.selection;
+    // Keep the command as a private note. The next paragraph belongs to the writer.
+    const tr = closeHistory(s.tr).setNodeAttribute($from.before(), "kind", "note");
+    tr.split($from.end(), 1, [{ type: schema.nodes.block, attrs: { kind: "p", id: uuid() } }]);
+    dispatch(tr.scrollIntoView());
+    view.dispatch(closeHistory(view.state.tr));
+    ui.shortcut(command);
+    return true;
+  };
+  const enter: Command = (s, dispatch) => {
+    const b = s.selection.$from.parent;
+    if (!b.textContent && b.attrs.kind !== "p") return format("p");
+    return splitBlockAs((n, atEnd) => ({
+      type: schema.nodes.block,
+      attrs: {
+        id: uuid(),
+        kind: atEnd && !["bullet", "number"].includes(n.attrs.kind) ? "p" : n.attrs.kind,
+      },
+    }))(s, (tr) => {
+      // Enter at the start inserts a new block ABOVE the existing paragraph.
+      const { $from, empty } = s.selection;
+      if (empty && !$from.parentOffset && b.textContent) {
+        const original = tr.selection.$from.before();
+        tr.setNodeMarkup($from.before(), undefined, { id: uuid(), kind: "p" });
+        tr.setNodeAttribute(original, "id", b.attrs.id);
+      }
+      dispatch?.(tr);
+    });
+  };
+  const normalize = new Plugin({
+    appendTransaction(transactions, _, state) {
+      if (!transactions.some((tr) => tr.docChanged)) return;
+      const seen = new Set<string>();
+      const tr = state.tr;
+      state.doc.forEach((n, pos) => {
+        let id = n.attrs.id;
+        if (!id || seen.has(id)) {
+          id = uuid();
+          tr.setNodeAttribute(pos, "id", id);
+        }
+        seen.add(id);
+      });
+      return tr.docChanged ? tr : undefined;
+    },
+  });
+  const select = $<HTMLSelectElement>("select");
+  function toolbar() {
+    select.value = current().kind || "p";
+    $<HTMLButtonElement>("#undo").disabled = !undoDepth(view.state);
+    $<HTMLButtonElement>("#redo").disabled = !redoDepth(view.state);
+    document
+      .querySelectorAll<HTMLElement>("button[data-kind]")
+      .forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.kind === current().kind)));
+    ui.select();
+  }
+  view = new EditorView($("#editor"), {
+    state: EditorState.create({
+      doc: schema.node("doc", null, initial.map(make)),
+      plugins: [
+        normalize,
+        history(),
+        keymap({
+          "Mod-z": undo,
+          "Mod-Shift-z": redo,
+          "Mod-y": redo,
+          "Mod-Alt-n": () => toggle("note"),
+          "Mod-Alt-1": () => format("h1"),
+          "Mod-Alt-2": () => format("h2"),
+          "Mod-Alt-0": () => format("p"),
+          "Mod-Enter": () => {
+            ui.revise();
+            return true;
+          },
+          ArrowDown: moveOption(1),
+          ArrowUp: moveOption(-1),
+          Tab: (s) => choose(s, menuIndex),
+          Escape: (s) => {
+            if (!options(s).length) return false;
+            dismissed = true;
+            refresh();
+            return true;
+          },
+          Enter: chainCommands(submitShortcut, enter),
+          "Shift-Enter": enter,
+          Backspace: (s) =>
+            s.selection.empty && !s.selection.$from.parentOffset && current().kind !== "p"
+              ? format("p")
+              : false,
+        }),
+        keymap(baseKeymap),
+      ],
+    }),
+    attributes: {
+      "aria-label": "Document",
+      role: "textbox",
+      "aria-multiline": "true",
+      spellcheck: "true",
+    },
+    handlePaste(v, event) {
+      const text = event.clipboardData?.getData("text/plain");
+      if (!text) return true;
+      const lines = text.replace(/\r\n?/g, "\n").split("\n");
+      const nodes = lines.map((text) => make({ kind: "p", id: uuid(), text }));
+      v.dispatch(
+        v.state.tr
+          .replaceSelection(new Slice(Fragment.from(nodes), 1, 1))
+          .setMeta("paste", true)
+          .scrollIntoView(),
+      );
+      return true;
+    },
+    handleDrop: () => true,
+    decorations(s) {
+      const deco = ui.decorations(s.doc);
+      const command = shortcut(s),
+        menu = options(s);
+      if (command || menu.length) {
+        const { $from } = s.selection;
+        const hint = menu.length
+          ? ""
+          : command
+            ? ui.shortcutBlocked(command) || ui.shortcutHint(command)
+            : "";
+        deco.push(
+          Decoration.node($from.before(), $from.after(), {
+            class: "shortcut",
+            "data-hint": hint,
+            "data-action": command?.kind || "menu",
+          }),
+        );
+        if (menu.length) {
+          deco.push(
+            Decoration.widget(
+              $from.after(),
+              () => {
+                const list = el("div", "", "shortcut-menu");
+                list.setAttribute("role", "listbox");
+                list.setAttribute("aria-label", "Agent commands");
+                menu.forEach(([name, label], i) => {
+                  const item = button("", () => choose(view.state, i));
+                  item.setAttribute("role", "option");
+                  item.setAttribute("aria-selected", String(menuIndex === i));
+                  item.onmousedown = (e) => e.preventDefault();
+                  item.append(el("strong", name), el("span", label));
+                  list.append(item);
+                });
+                // Native scrolling follows the caret, which may leave the menu offscreen.
+                requestAnimationFrame(() => {
+                  if (list.isConnected) list.scrollIntoView({ block: "nearest" });
+                });
+                return list;
+              },
+              {
+                key: "commands:" + menuIndex + ":" + commandLine(s),
+                side: -1,
+                stopEvent: () => true,
+                ignoreSelection: true,
+              },
+            ),
+          );
+        }
+      }
+      let number = 0;
+      s.doc.forEach((b, pos) => {
+        if (b.attrs.kind === "number") {
+          deco.push(Decoration.node(pos, pos + b.nodeSize, { "data-number": String(++number) }));
+        } else number = 0;
+      });
+      if (
+        s.doc.childCount === 1 &&
+        !s.doc.firstChild!.textContent &&
+        s.doc.firstChild!.attrs.kind === "p"
+      )
+        deco.push(
+          Decoration.node(0, s.doc.content.size, {
+            class: "empty",
+            "data-placeholder": "Start writing…",
+          }),
+        );
+      return DecorationSet.create(s.doc, deco);
+    },
+    dispatchTransaction(tr: Transaction) {
+      const previous = view.state;
+      const next = previous.apply(tr);
+      if (tr.docChanged) {
+        menuIndex = 0;
+        dismissed = false;
+        const node = next.selection.$from.parent;
+        typedBlock =
+          !isHistoryTransaction(tr) &&
+          !tr.getMeta("paste") &&
+          !tr.getMeta("action") &&
+          node.textContent.startsWith("@") &&
+          node.textContent !== previous.selection.$from.parent.textContent
+            ? node.attrs.id
+            : null;
+      }
+      let action = tr.getMeta("action") || "Edited";
+      // Browser beforeinput, shortcuts and toolbar actions all pass through here.
+      if (isHistoryTransaction(tr)) {
+        ui.flush();
+        action = redoDepth(next) > redoDepth(previous) ? "Undo" : "Redo";
+      }
+      view.updateState(next);
+      if (tr.docChanged) ui.change(action);
+      toolbar();
+    },
+  });
+  function locate(id: string) {
+    let pos = -1;
+    view.state.doc.forEach((n, p) => {
+      if (n.attrs.id === id) pos = p;
+    });
+    return pos;
+  }
+  function replace(id: string, text: string) {
+    const pos = locate(id);
+    if (pos < 0) throw Error("Target missing");
+    const tr = closeHistory(view.state.tr);
+    const n = tr.doc.nodeAt(pos)!;
+    tr.insertText(text, pos + 1, pos + n.nodeSize - 1);
+    view.dispatch(tr.setMeta("action", "Accepted"));
+    view.dispatch(closeHistory(view.state.tr));
+  }
+  function insertAfter(id: string, newId: string, text: string) {
+    const pos = locate(id);
+    if (pos < 0 || locate(newId) >= 0) throw Error("Invalid insertion point");
+    const tr = closeHistory(view.state.tr);
+    tr.insert(pos + tr.doc.nodeAt(pos)!.nodeSize, make({ id: newId, kind: "p", text }));
+    view.dispatch(tr.setMeta("action", "Accepted"));
+    view.dispatch(closeHistory(view.state.tr));
+  }
+  function jump(id: string) {
+    const p = locate(id);
+    if (p < 0) return;
+    const tr = view.state.tr;
+    view.dispatch(tr.setSelection(TextSelection.create(tr.doc, p + 1)));
+    (view.nodeDOM(p) as HTMLElement)?.scrollIntoView({ block: "center" });
+    view.focus();
+  }
+  select.onchange = () => format(select.value);
+  $("#tools").onmousedown = (e) => {
+    if ((e.target as Element).closest("button")) e.preventDefault();
+  };
+  for (const [selector, command] of [
+    ["#undo", undo],
+    ["#redo", redo],
+  ] as const) {
+    $(selector).onclick = () => {
+      command(view.state, view.dispatch);
+      view.focus();
+    };
+  }
+  document
+    .querySelectorAll<HTMLElement>("button[data-kind]")
+    .forEach((b) => (b.onclick = () => toggle(b.dataset.kind!)));
+  return { get, current, refresh, replace, insertAfter, jump, toolbar, view };
+}

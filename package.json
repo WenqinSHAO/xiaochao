@@ -1,0 +1,26 @@
+{
+  "name": "folio",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && esbuild web/main.ts --bundle --outfile=dist/app.js",
+    "start": "npm run build && python3 -m folio",
+    "test": "npm run build && python3 -m unittest discover -s tests && node tests/browser.mjs",
+    "demo": "npm run build && python3 -m folio --demo --test-delay 5"
+  },
+  "dependencies": {
+    "diff": "^9.0.0",
+    "prosemirror-commands": "^1.7.2",
+    "prosemirror-history": "^1.5.3",
+    "prosemirror-keymap": "^1.2.3",
+    "prosemirror-model": "^1.25.13",
+    "prosemirror-state": "^1.4.4",
+    "prosemirror-view": "^1.44.3"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "playwright": "^1.66.0",
+    "prettier": "^3.10.2",
+    "typescript": "^7.0.2"
+  }
+}
