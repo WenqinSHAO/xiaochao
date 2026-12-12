@@ -458,6 +458,15 @@ try {
     assert.ok(edit.context.blocks.every((b) => b.kind !== "note"));
     await click("#todos");
     await find("#tasks .context-link").first().click();
+    const marker = find("#inspector .context-here");
+    await marker.waitFor();
+    assert.match(await marker.innerText(), /Revise the opening/);
+    assert.equal(await find("#inspector .context-block").count(), edit.context.totalBlocks);
+    assert.equal(await find("#inspector .context-here + .context-block").count(), 0);
+    assert.equal(await find("#inspector .model-input").isVisible(), false);
+    assert.doesNotMatch(await find("#inspector").innerText(), /For my eyes only/);
+    await shot("context");
+    await find("#inspector").getByText("Raw request", { exact: true }).click();
     assert.equal(
       await find("#inspector .model-input").textContent(),
       edit.modelContext.input[0].text,
@@ -547,6 +556,42 @@ try {
     );
     console.log(
       "PASS command menu, retained lines, revision, countdown, undo, typo and save recovery",
+    );
+    await page.unroute("**/change");
+    await press("Enter");
+    await page.evaluate(() => {
+      const clipboardData = new DataTransfer();
+      const lines = Array.from(
+        { length: 160 },
+        (_, i) => "Line " + i + " " + "A long sentence. ".repeat(i === 80 ? 1 : 7),
+      );
+      clipboardData.setData("text/plain", lines.join("\n"));
+      document.activeElement.dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+      );
+    });
+    const middle = find(".ProseMirror > p").filter({ hasText: "Line 80 " });
+    await middle.click();
+    await press("End");
+    await press("Enter");
+    await type("@todo Check continuity.");
+    await press("Enter");
+    await saved();
+    const middleRun = (await state()).runs.at(-1);
+    assert.equal(middleRun.context.coverage, "partial");
+    await find('[data-note="' + middleRun.commandId + '"] .context-link').click();
+    await marker.waitFor();
+    assert.match(await marker.innerText(), /Check continuity/);
+    assert.match(await find(".context-here + .context-block").innerText(), /Line 81 /);
+    assert.match(
+      await marker.evaluate((node) => node.previousElementSibling.innerText),
+      /Line 80 /,
+    );
+    assert.ok((await find(".context-gap").count()) > 0);
+    await shot("context-middle");
+    await press("Escape");
+    console.log(
+      "PASS long draft context shows gaps and the command between its original neighbors",
     );
   }
   assert.deepEqual(errors, []);

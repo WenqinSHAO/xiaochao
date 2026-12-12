@@ -1,67 +1,275 @@
-import { $, el } from "./ui";
+import { $, el, button } from "./ui";
 
 export type ModelContext = {
   developerInstructions: string;
   input: { type: "text"; text: string }[];
   outputSchema: { properties: { operation?: { enum: string[] } } };
 };
-
+export type Lookup = {
+  modelContext: ModelContext;
+  request: { operation: string; target: string; text: string };
+};
+type Passage = {
+  kind: string;
+  n: number;
+  text: string;
+  partial?: boolean;
+  offset?: number;
+  length?: number;
+};
+type Snapshot = {
+  instruction: string;
+  coverage?: "whole" | "partial";
+  blocks: Passage[];
+  totalBlocks?: number;
+  afterBlock: number;
+  title?: number;
+  sectionPath: number[];
+  outline?: Passage[];
+  headingCount?: number;
+  exchange?: { instruction: string; answer: string }[];
+  request?: string;
+  navigation?: {
+    operation: string;
+    start: number;
+    query?: string;
+    supplied?: number[];
+    results?: { n: number; preview: string }[];
+    next?: number;
+  }[];
+};
 const dialog = $<HTMLDialogElement>("#inspector");
 
-// The saved snapshot is the prepared input, even if a run failed before delivery.
+function raw(context: ModelContext, label: string) {
+  const section = el("details");
+  section.append(
+    el("summary", label),
+    el("h3", "User input"),
+    el("pre", context.input[0].text, "model-input"),
+    el("h3", "Folio instructions"),
+    el("pre", context.developerInstructions, "model-instructions"),
+    el("h3", "Response schema"),
+    el("pre", JSON.stringify(context.outputSchema, null, 2)),
+  );
+  return section;
+}
+
+function manuscript(body: HTMLElement, input: Snapshot) {
+  const { blocks, afterBlock, totalBlocks } = input;
+  const marker = el("div", "", "context-here");
+
+  const position = !blocks.some((b) => b.kind !== "here")
+    ? "No manuscript text"
+    : !afterBlock
+      ? "Before block 1"
+      : afterBlock === totalBlocks
+        ? "End of draft"
+        : "After block " + afterBlock;
+  const heading = el("div", "", "context-location");
+  const count = totalBlocks + (totalBlocks === 1 ? " block" : " blocks");
+  const coverage =
+    totalBlocks === undefined
+      ? "Saved excerpts"
+      : input.coverage === "whole"
+        ? "Whole draft · " + count
+        : "Excerpts from " + count;
+  marker.append(
+    el(
+      "div",
+      "Command here · " +
+        position +
+        (totalBlocks && afterBlock > 0 && afterBlock < totalBlocks ? " of " + totalBlocks : ""),
+      "label",
+    ),
+    el("div", input.instruction),
+  );
+  heading.append(
+    el("strong", coverage),
+    button(position + " ↓", () => marker.scrollIntoView({ block: "center" })),
+  );
+  body.append(heading);
+  const path = input.sectionPath.map((n) => blocks.find((b) => b.n === n)?.text || "Block " + n);
+  if (path.length) body.append(el("div", path.join("  ›  "), "context-path"));
+  if (input.request) body.append(el("p", input.request));
+  if (input.exchange?.length) {
+    const thread = el("details");
+    thread.append(el("summary", "Earlier replies · " + input.exchange.length));
+    for (const pair of input.exchange)
+      thread.append(el("strong", pair.instruction), el("p", pair.answer));
+    body.append(thread);
+  }
+  if (input.outline?.length) {
+    const outline = el("details");
+    outline.append(
+      el(
+        "summary",
+        "Outline · " + input.outline.length + " of " + input.headingCount + " headings",
+      ),
+    );
+    for (const h of input.outline) outline.append(el("div", h.n + " · " + h.text));
+    body.append(outline);
+  }
+  const added = new Set<number>();
+  for (const step of input.navigation || []) {
+    const d = el("details");
+    const label =
+      step.operation === "search"
+        ? "Search for “" + step.query + "”"
+        : (step.operation === "outline" ? "Outline from block " : "Read around block ") +
+          step.start;
+    d.append(el("summary", label));
+    if (step.supplied) {
+      step.supplied.forEach((n) => added.add(n));
+      d.append(
+        el(
+          "p",
+          step.supplied.length
+            ? "Loaded blocks " + step.supplied.join(", ")
+            : "No additional blocks.",
+        ),
+      );
+    }
+    for (const hit of step.results || []) d.append(el("p", hit.n + " · " + hit.preview));
+    if (step.results?.length === 0) d.append(el("p", "No matches."));
+    if (step.next) d.append(el("small", "More results from block " + step.next));
+    body.append(d);
+  }
+
+  const page = el("div", "", "context-page");
+  let next = 1;
+  function gap(end: number) {
+    if (end < next) return;
+    page.append(
+      el(
+        "div",
+        (next === end ? "Block " + end : "Blocks " + next + "–" + end) + " omitted",
+        "context-gap",
+      ),
+    );
+    next = end + 1;
+  }
+  for (const b of blocks) {
+    if (b.kind === "here") {
+      gap(afterBlock);
+      page.append(marker);
+      continue;
+    }
+    gap(b.n - 1);
+    const row = el("div", "", "context-block");
+    row.dataset.kind = b.kind;
+    const kind =
+      b.n === input.title
+        ? "Title"
+        : (
+            { h1: "Heading", h2: "Section", bullet: "Bullet", number: "List item" } as Record<
+              string,
+              string
+            >
+          )[b.kind];
+    const label = [
+      b.n,
+      kind,
+      added.has(b.n) ? "Additional read" : "",
+      b.partial
+        ? "Excerpt · characters " +
+          (b.offset! + 1) +
+          "–" +
+          (b.offset! + b.text.length) +
+          " of " +
+          b.length +
+          " · read only"
+        : "",
+    ];
+    row.append(el("small", label.filter(Boolean).join(" · ")), el("div", b.text));
+    page.append(row);
+    next = b.n + 1;
+  }
+  if (totalBlocks !== undefined) gap(totalBlocks);
+  body.append(page);
+  // Keep the command in view for long snapshots without scrolling the editor.
+  requestAnimationFrame(() => {
+    if (
+      marker.isConnected &&
+      dialog.open &&
+      marker.getBoundingClientRect().bottom > dialog.getBoundingClientRect().bottom
+    )
+      dialog.scrollTop +=
+        marker.getBoundingClientRect().top -
+        dialog.getBoundingClientRect().top -
+        dialog.clientHeight / 2;
+  });
+}
+
+// Render only the saved input. Never reconstruct old requests from the live draft.
 export async function inspectContext(
   source: ModelContext | Promise<ModelContext>,
   mode: "discuss" | "revise" | "command",
   adapter: string,
   revision?: number,
   lookup?: { number: number; modelContext: ModelContext },
+  lookups: Lookup[] = [],
 ) {
   const body = el("div", "Preparing preview…");
   $("#context-body").replaceChildren(body);
   $("#inspector-title").textContent = revision ? "Saved context · r" + revision : "Context preview";
   dialog.showModal();
+  dialog.scrollTop = 0;
   try {
     const context = await source;
     const message = context.input[0].text;
     const input = JSON.parse(message);
-    const hasPassage = Object.hasOwn(input, "paragraph");
-    const scope = input.blocks
-      ? "Command · " + input.blocks.length + " manuscript blocks supplied"
-      : context.outputSchema.properties.operation?.enum[0] === "insert"
-        ? "Insert · new paragraph"
-        : mode === "revise"
-          ? "Revise · one block"
-          : hasPassage
-            ? "Discuss · passage attached"
-            : "Discuss · question only";
-    body.replaceChildren(el("div", scope, "label"));
-    if (lookup) {
-      const first = el("details");
-      first.append(
-        el("summary", "First request · Codex requested block " + lookup.number),
-        el("pre", JSON.stringify(lookup.modelContext, null, 2)),
+    body.replaceChildren();
+    if (Array.isArray(input.blocks)) {
+      if (!input.coverage) {
+        // Legacy command inputs stored numbers without a total or an inline marker.
+        const items = input.blocks.map((b: { number: number; kind: string; text: string }) => ({
+          n: b.number,
+          kind: b.kind,
+          text: b.text,
+        }));
+        const at = items.filter((b: Passage) => b.n <= input.afterBlock).length;
+        items.splice(at, 0, { kind: "here" });
+        manuscript(body, { ...input, blocks: items, sectionPath: [] });
+      } else manuscript(body, input);
+      if (lookup)
+        body.append(
+          raw(lookup.modelContext, "First request · Codex requested block " + lookup.number),
+        );
+      for (const [i, step] of lookups.entries()) {
+        body.append(
+          raw(step.modelContext, "Raw request " + (i + 1) + " · " + step.request.operation),
+        );
+      }
+      body.append(raw(context, lookups.length ? "Raw final request" : "Raw request"));
+    } else {
+      const scope =
+        context.outputSchema.properties.operation?.enum[0] === "insert"
+          ? "Insert · new paragraph"
+          : mode === "revise"
+            ? "Revise · one block"
+            : Object.hasOwn(input, "paragraph")
+              ? "Discuss · passage attached"
+              : "Discuss · question only";
+      body.append(el("div", scope, "label"));
+      const schema = el("details");
+      schema.append(
+        el("summary", "Response schema"),
+        el("pre", JSON.stringify(context.outputSchema, null, 2)),
       );
-      body.append(first);
+      body.append(
+        el("h3", "User input"),
+        el("pre", message, "model-input"),
+        el("h3", "Folio instructions"),
+        el("pre", context.developerInstructions, "model-instructions"),
+        schema,
+      );
     }
-    if (adapter === "Test adapter") {
+    if (adapter === "Test adapter")
       body.append(el("p", "Test adapter · Simulated request. No model call."));
-    }
     body.append(
-      el("h3", "User input"),
-      el("pre", message, "model-input"),
-      el("h3", "Folio instructions"),
-      el("pre", context.developerInstructions, "model-instructions"),
-    );
-    const schema = el("details");
-    schema.append(
-      el("summary", "Response schema"),
-      el("pre", JSON.stringify(context.outputSchema, null, 2)),
-    );
-    body.append(
-      schema,
       el(
         "p",
-        "Folio starts a fresh thread with only the input shown here from your document. Codex may add its own instructions and runtime context outside this view.",
+        "Folio starts a fresh thread for each request. Codex may add its own instructions and runtime context outside this view.",
         "meta",
       ),
     );

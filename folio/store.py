@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from .context import command_context, expand_context, model_context
+from .context import command_context, model_context, navigate
 
 KINDS = {"p", "h1", "h2", "bullet", "number", "note"}
 ACTIVE = {"working", "ready", "conflict"}
@@ -270,16 +270,31 @@ class Store:
             r = get_run(db, key)
             if r["status"] != "working":
                 return None
-            index = r["context"].get("index", [])
-            number = next((b["number"] for b in index if result.get("target") == f"read:{b['number']}"), None)
-            require(r["mode"] == "command" and number and result == dict(
-                operation="read", target=f"read:{number}", text=""), "Invalid passage request.")
-            original = db.execute("SELECT doc FROM revisions WHERE id=?", (r["baseRev"],)).fetchone()
-            r["lookup"] = dict(number=number, modelContext=r["modelContext"])
+            require(r["mode"] == "command" and isinstance(result, dict)
+                    and set(result) == {"operation", "target", "text"}, "Invalid passage request.")
+            doc = json.loads(db.execute("SELECT doc FROM revisions WHERE id=?",
+                                        (r["baseRev"],)).fetchone()[0])
+            scope = r["context"]
+            previous = dict(request=result, modelContext=r["modelContext"])
+            # An already queued v4 task may request a preview using the old read:N form.
+            if "totalBlocks" not in scope:
+                number = next((b["number"] for b in scope.get("index", [])
+                               if result["target"] == f"read:{b['number']}"), None)
+                require(number and result["operation"] == "read" and result["text"] == "",
+                        "Invalid passage request.")
+                scope = command_context(doc, block(doc, r["commandId"]), r["prompt"])
+                if scope["coverage"] == "partial":
+                    scope = navigate(doc, scope, dict(operation="read", target=str(number), text=""))
+            else:
+                try:
+                    scope = navigate(doc, scope, result)
+                except ValueError:
+                    raise Invalid("Invalid passage request.") from None
+            r.setdefault("lookups", []).append(previous)
             for field in ("thread", "turn", "model"):
                 if field in r:
-                    r["lookup"][field] = r.pop(field)
-            r["context"] = expand_context(json.loads(original[0]), r["context"], number)
+                    previous[field] = r.pop(field)
+            r["context"] = scope
             r["modelContext"] = model_context(r)
             put(db, r)
             return r
@@ -293,7 +308,15 @@ class Store:
             require(target == "", "Answers cannot target text.")
             run["mode"] = "discuss"
             return {"answer": result["text"]}
-        supplied = block(run["context"]["blocks"], target)
+        scope = run["context"]
+        if "totalBlocks" in scope:
+            # Resolve references against the saved excerpt, never the current order.
+            mapping = {str(b["number"]): b["id"] for b in scope["blocks"] if "offset" not in b}
+            require(isinstance(target, str) and (target in mapping or target == "here"),
+                    "The proposed edit is outside the supplied text.")
+            target = run["commandId"] if target == "here" else mapping[target]
+            result = dict(result, target=target)
+        supplied = block(scope["blocks"], target)
         require((op == "replace" and supplied) or
                 (op == "insert" and (supplied or target == run["commandId"])),
                 "The proposed edit is outside the supplied text.")

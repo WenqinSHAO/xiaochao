@@ -5,7 +5,7 @@ import tempfile
 import threading
 import time
 
-from .context import model_input
+from .context import MAX_LOOKUPS, NAVIGATION, model_input
 from .rpc import CodexRPC, Problem
 from .store import Invalid
 
@@ -16,13 +16,14 @@ def test_reply(run):
         prompt = run["prompt"].casefold()
         scope = run["context"]
         if prompt.startswith(("add ", "continue ", "write ", "insert ", "续写", "补充")):
-            return {"operation": "insert", "target": scope["here"],
+            return {"operation": "insert", "target": "here" if "totalBlocks" in scope else scope["here"],
                     "text": "A first strip of sunlight crossed the water."}
         if prompt.startswith(("tighten ", "shorten ", "rewrite ", "revise ", "润色", "精简", "改写")):
-            prior = [b for b in scope["blocks"] if b["number"] <= scope["afterBlock"]]
+            prior = [b for b in scope["blocks"] if b["number"] <= scope["afterBlock"] and "offset" not in b]
             if prior:
                 b = prior[0] if "opening" in prompt else prior[-1]
-                return {"operation": "replace", "target": b["id"], "text": "A quieter afternoon."}
+                target = str(b["number"]) if "totalBlocks" in scope else b["id"]
+                return {"operation": "replace", "target": target, "text": "A quieter afternoon."}
         return {"operation": "answer", "target": "", "text": "Test reply — simulated discussion."}
     if run["base"] is None:
         return {"answer": "Test reply — no passage attached."}
@@ -123,10 +124,15 @@ class Agent:
                 def record(meta):
                     self.store.update(key, metadata=meta)
                 result = live_reply(run, stop, record)
-                if isinstance(result, dict) and result.get("operation") == "read" and not stop.is_set():
-                    expanded = self.store.read_passage(key, result)
-                    if expanded and not stop.is_set():
-                        result = live_reply(expanded, stop, record)
+                for _ in range(MAX_LOOKUPS):
+                    if not isinstance(result, dict) or result.get("operation") not in NAVIGATION:
+                        break
+                    if stop.is_set():
+                        return
+                    run = self.store.read_passage(key, result)
+                    if not run or stop.is_set():
+                        return
+                    result = live_reply(run, stop, record)
             if not stop.is_set():
                 if not isinstance(result, dict):
                     raise Invalid("No structured reply from Codex.")

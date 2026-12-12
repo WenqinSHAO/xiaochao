@@ -2,7 +2,7 @@ import { Node } from "prosemirror-model";
 import { Decoration } from "prosemirror-view";
 import { diffWordsWithSpace } from "diff";
 import { editor, Block, Shortcut } from "./editor";
-import { inspectContext, ModelContext } from "./context";
+import { inspectContext, ModelContext, Lookup } from "./context";
 import { $, el, button, details, icon } from "./ui";
 
 type Mode = "discuss" | "revise";
@@ -20,6 +20,7 @@ type Run = (RevisionTarget | Discussion) & {
   commandId?: string;
   parentId?: string;
   lookup?: { number: number; modelContext: ModelContext };
+  lookups?: Lookup[];
   insertId?: string;
   automatic?: boolean;
   proposal?: string;
@@ -733,7 +734,7 @@ function savedContext(r: Run) {
       ? details("Context supplied · r" + r.baseRev, before(r.base))
       : el("p", "No passage attached", "meta");
   const link = button("View context · r" + r.baseRev, () =>
-    inspectContext(context, r.mode, r.adapter, r.baseRev, r.lookup),
+    inspectContext(context, r.mode, r.adapter, r.baseRev, r.lookup, r.lookups),
   );
   link.className = "context-link";
   link.setAttribute("aria-haspopup", "dialog");

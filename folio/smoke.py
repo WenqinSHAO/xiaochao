@@ -59,12 +59,39 @@ def examples():
             assert store.state()["doc"] == doc
 
 
+def navigation():
+    """The first match is absent from the initial excerpts. Later matches are visible."""
+    with TemporaryDirectory() as folder:
+        store = Store(Path(folder) / "smoke.sqlite")
+        agent = Agent(store)
+        doc = [dict(id="p"+str(i), kind="p", text=f"Day {i}. The morning ferry crossed the harbor.")
+               for i in range(1, 241)]
+        for n in (40, 180, 210, 220):
+            doc[n-1]["text"] = f"Day {n}. There was a violinist who was waiting for a boat."
+        prompt = "Shorten the first paragraph mentioning a violinist. Check earlier passages for that word."
+        doc.append(dict(id="cmd", kind="note", text="@now "+prompt))
+        r = store.change(dict(op="start", rev=1, doc=doc, mode="command",
+                              shortcut="now", commandId="cmd", prompt=prompt), agent.name)["run"]
+        assert not any(b["number"] == 40 for b in r["context"]["blocks"])
+        agent.start(r)
+        while r["status"] == "working":
+            time.sleep(.25)
+            r = store.state()["runs"][0]
+        print([step["request"] for step in r.get("lookups", [])])
+        print(r.get("target"), r.get("proposal") or r.get("answer") or r.get("error"))
+        assert r.get("target") == "p40" and r["status"] == "ready" and r["operation"] == "replace"
+        assert store.state()["doc"] == doc
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--command", action="store_true")
     parser.add_argument("--examples", action="store_true")
+    parser.add_argument("--navigate", action="store_true")
     args = parser.parse_args()
-    if args.examples:
+    if args.navigate:
+        navigation()
+    elif args.examples:
         examples()
     else:
         smoke(args.command)

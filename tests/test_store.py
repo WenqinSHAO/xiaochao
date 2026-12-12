@@ -169,7 +169,7 @@ class Integrity(unittest.TestCase):
         self.assertIsNone(r["target"])
         with self.assertRaises(Invalid):
             self.store.update(self.run_id, result=dict(operation="replace",target="cmd",text="bad"))
-        self.store.update(self.run_id, result=dict(operation="insert",target="cmd",text="new"))
+        self.store.update(self.run_id, result=dict(operation="insert",target="here",text="new"))
         self.doc[-1]["text"] = "still typing"
         with self.assertRaises(Invalid):
             self.change("accept", text="different", automatic=True)
@@ -182,14 +182,14 @@ class Integrity(unittest.TestCase):
 
     def test_edited_command_blocks_insertion(self):
         self.command()
-        self.store.update(self.run_id, result=dict(operation="insert",target="cmd",text="new"))
+        self.store.update(self.run_id, result=dict(operation="insert",target="here",text="new"))
         self.doc[-2]["text"]="Changed my mind"
         self.assertEqual(self.change("accept",text="new",automatic=True)["run"]["status"],"conflict")
         self.assertEqual(self.store.state()["doc"],self.doc)
 
     def test_revise_above_needs_manual_acceptance(self):
         self.command()
-        self.store.update(self.run_id, result=dict(operation="replace",target="b",text="new"))
+        self.store.update(self.run_id, result=dict(operation="replace",target="2",text="new"))
         with self.assertRaises(Invalid):
             self.change("accept",text="new",automatic=True)
         self.assertEqual(self.store.state()["doc"], self.doc)
@@ -200,13 +200,13 @@ class Integrity(unittest.TestCase):
         self.command()
         self.doc[1]["text"] = "unrelated edit"
         self.change("save")
-        self.store.update(self.run_id, result=dict(operation="replace", target="a", text="new"))
+        self.store.update(self.run_id, result=dict(operation="replace", target="1", text="new"))
         r = self.change("accept", text="new")["run"]
         self.assertEqual((r["target"], r["base"]["text"]), ("a", "same"))
         self.assertEqual([b["text"] for b in self.store.state()["doc"][:2]], ["new", "unrelated edit"])
 
     def test_command_bounded_scope_and_forward_target(self):
-        self.doc.extend(dict(id="p"+str(i), kind="p", text="无关") for i in range(20))
+        self.doc.extend(dict(id="p"+str(i), kind="p", text="无关"*60) for i in range(200))
         self.doc[3]["text"] = "夜间的渡口"
         self.doc.extend([dict(id="private", kind="note", text="渡口 PRIVATE"),
                          dict(id="cmd", kind="note", text="@now 改写渡口的描写"),
@@ -216,16 +216,16 @@ class Integrity(unittest.TestCase):
         r = self.change("start", mode="command", shortcut="now", commandId="cmd",
                         prompt="改写渡口的描写")["run"]
         scope = json.loads(r["modelContext"]["input"][0]["text"])
-        ids = [b["id"] for b in scope["blocks"]]
+        ids = [b["id"] for b in r["context"]["blocks"]]
         self.assertIn("p1", ids)
         self.assertIn("below", ids)
-        self.assertLessEqual(len(ids), 8)
-        self.assertLessEqual(sum(len(b["text"]) for b in scope["blocks"]), 12000)
+        self.assertEqual(scope["coverage"], "partial")
         self.assertNotIn("PRIVATE", json.dumps(r["modelContext"]))
-        for target in ["cmd", "private", "long", "p10", "absent"]:
+        self.assertNotIn("p1", json.dumps(r["modelContext"]))
+        for target in ["here", "private", "204", "13", "absent", "below"]:
             with self.assertRaises(Invalid):
                 self.store.update(r["id"], result=dict(operation="replace",target=target,text="bad"))
-        self.store.update(r["id"], result=dict(operation="insert",target="below",text="new"))
+        self.store.update(r["id"], result=dict(operation="insert",target="203",text="new"))
         with self.assertRaises(Invalid):
             self.change("accept", id=r["id"], text="new", automatic=True)
         self.change("accept", id=r["id"], text="new")
@@ -247,7 +247,7 @@ class Integrity(unittest.TestCase):
         self.doc[0]["text"] = "changed before dispatch"
         started = self.change("run-task")["run"]
         self.assertEqual(started["modelContext"], r["modelContext"])
-        self.store.update(self.run_id, result=dict(operation="replace", target="a", text="new"))
+        self.store.update(self.run_id, result=dict(operation="replace", target="1", text="new"))
         self.assertEqual(self.change("accept", text="new")["run"]["status"], "conflict")
         self.assertEqual(self.store.state()["doc"], self.doc)
 
@@ -255,43 +255,44 @@ class Integrity(unittest.TestCase):
         self.command()
         self.doc.pop(0)
         self.change("save")
-        self.store.update(self.run_id, result=dict(operation="replace", target="a", text="new"))
+        self.store.update(self.run_id, result=dict(operation="replace", target="1", text="new"))
         self.assertEqual(self.store.state()["runs"][-1]["status"], "conflict")
 
-    def test_lookup_reads_original_revision_once_and_keeps_context(self):
+    def test_search_then_read_original_revision(self):
         from unittest.mock import patch
         from threading import Event
         from folio.agent import Agent
-        self.doc.extend(dict(id="p"+str(i), kind="p", text="unrelated "+str(i)) for i in range(60))
-        self.doc.insert(54, dict(id="secret", kind="note", text="PRIVATE"))
-        self.doc[55]["text"] = "Long passage " + "x"*100 + " end"
+        self.doc.extend(dict(id="p"+str(i), kind="p", text="unrelated "*25) for i in range(240))
+        self.doc.insert(39, dict(id="secret", kind="note", text="PRIVATE"))
+        self.doc[40]["text"] = "Long passage " + "x"*100 + " end"
         r = self.command()
-        number = next(b["number"] for b in r["context"]["index"] if "Long passage" in b["preview"])
+        number = "40"
         self.assertNotIn("PRIVATE", json.dumps(r["modelContext"]))
-        self.assertLessEqual(len(r["context"]["index"]), 40)
-        self.assertNotIn(self.doc[55]["id"], r["modelContext"]["outputSchema"]["properties"]["target"]["enum"])
-        read = dict(operation="read", target=f"read:{number}", text="")
+        self.assertNotIn("Long passage", json.dumps(r["modelContext"]))
+        search = dict(operation="search", target="", text="long passage")
+        read = dict(operation="read", target=number, text="")
         with self.assertRaises(Invalid):
-            self.store.read_passage(self.run_id, dict(read, target="read:999"))
-        self.doc[55]["text"] = "Human edit during lookup"
+            self.store.read_passage(self.run_id, dict(read, target="999"))
+        self.doc[40]["text"] = "Human edit during lookup"
         self.change("save")
-        reply = dict(operation="replace", target=self.doc[55]["id"], text="short")
+        reply = dict(operation="replace", target=number, text="short")
         with self.assertRaises(Invalid):
             self.store.update(self.run_id, result=reply)
-        with patch("folio.agent.live_reply", side_effect=[read, reply]) as rpc:
+        with patch("folio.agent.live_reply", side_effect=[search, read, reply]) as rpc:
             Agent(self.store)._work(r, Event())
-            self.assertEqual(rpc.call_count, 2)
+            self.assertEqual(rpc.call_count, 3)
             expanded = rpc.call_args.args[0]
+        self.assertEqual(expanded["context"]["navigation"][0]["results"][0]["n"], 40)
         self.assertNotIn("read", expanded["modelContext"]["outputSchema"]["properties"]["operation"]["enum"])
         self.assertNotIn("PRIVATE", json.dumps(expanded["modelContext"]))
         self.assertNotIn("Human edit", json.dumps(expanded["modelContext"]))
-        self.assertEqual(expanded["lookup"]["modelContext"], r["modelContext"])
+        self.assertEqual(expanded["lookups"][0]["modelContext"], r["modelContext"])
         self.assertEqual(self.store.state()["runs"][-1]["status"], "conflict")
 
     def test_todo_and_note_insertions_require_review(self):
         self.command("todo")
         self.change("run-task")
-        proposal = dict(operation="insert", target="cmd", text="new")
+        proposal = dict(operation="insert", target="here", text="new")
         self.store.update(self.run_id, result=proposal)
         with self.assertRaises(Invalid):
             self.change("accept", text="new", automatic=True)
@@ -319,3 +320,22 @@ class Integrity(unittest.TestCase):
         self.assertEqual(reply["context"]["exchange"], [
             dict(instruction=r["prompt"], answer="First or second?")])
         self.assertNotIn("PRIVATE", json.dumps(reply["modelContext"]))
+
+    def test_number_maps_to_same_block_after_reordering(self):
+        r = self.command("todo")
+        self.doc.insert(0, dict(kind="h2", id="new", text="New heading"))
+        self.change("run-task")
+        self.store.update(r["id"], result=dict(operation="replace", target="2", text="revised"))
+        self.change("accept", text="revised")
+        self.assertEqual(self.store.state()["doc"][2], dict(id="b",kind="p",text="revised"))
+
+    def test_search_result_is_not_yet_a_target(self):
+        self.doc.extend(dict(id="p"+str(i),kind="p",text="passage "*30) for i in range(150))
+        self.doc[21]["text"] = "One distant passage"
+        self.command()
+        expanded = self.store.read_passage(self.run_id,dict(operation="search",target="",text="distant"))
+        self.assertEqual(expanded["context"]["navigation"][0]["results"][0]["n"],22)
+        with self.assertRaises(Invalid):
+            self.store.update(self.run_id,result=dict(operation="replace",target="22",text="new"))
+        self.change("cancel")
+        self.assertIsNone(self.store.read_passage(self.run_id,dict(operation="read",target="22",text="")))

@@ -847,3 +847,54 @@ del {
     gap: 3px;
   }
 }
+.context-location {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.context-location button {
+  color: var(--rust);
+  background: var(--tint);
+  font-size: 13px;
+}
+.context-path {
+  color: var(--sub);
+  margin-top: 4px;
+}
+.context-page {
+  padding: 12px 0;
+  border-block: 1px solid var(--line);
+  margin: 16px 0;
+}
+.context-block,
+.context-here {
+  margin: 8px 0 16px;
+  white-space: pre-wrap;
+}
+.context-block > div {
+  font: 17px/1.6 var(--serif);
+}
+.context-block[data-kind="h1"] > div {
+  font: 600 26px/1.25 var(--serif);
+}
+.context-block[data-kind="h2"] > div {
+  font: 600 21px/1.3 var(--serif);
+}
+.context-here {
+  background: var(--tint);
+  border-left: 3px solid var(--rust);
+  padding: 12px 16px;
+  border-radius: 0 8px 8px 0;
+}
+.context-here .label {
+  color: var(--rust);
+}
+.context-gap {
+  color: var(--sub);
+  background: var(--pale);
+  font-size: 12px;
+  text-align: center;
+  padding: 5px;
+}
