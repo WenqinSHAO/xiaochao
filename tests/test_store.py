@@ -257,3 +257,65 @@ class Integrity(unittest.TestCase):
         self.change("save")
         self.store.update(self.run_id, result=dict(operation="replace", target="a", text="new"))
         self.assertEqual(self.store.state()["runs"][-1]["status"], "conflict")
+
+    def test_lookup_reads_original_revision_once_and_keeps_context(self):
+        from unittest.mock import patch
+        from threading import Event
+        from folio.agent import Agent
+        self.doc.extend(dict(id="p"+str(i), kind="p", text="unrelated "+str(i)) for i in range(60))
+        self.doc.insert(54, dict(id="secret", kind="note", text="PRIVATE"))
+        self.doc[55]["text"] = "Long passage " + "x"*100 + " end"
+        r = self.command()
+        number = next(b["number"] for b in r["context"]["index"] if "Long passage" in b["preview"])
+        self.assertNotIn("PRIVATE", json.dumps(r["modelContext"]))
+        self.assertLessEqual(len(r["context"]["index"]), 40)
+        self.assertNotIn(self.doc[55]["id"], r["modelContext"]["outputSchema"]["properties"]["target"]["enum"])
+        read = dict(operation="read", target=f"read:{number}", text="")
+        with self.assertRaises(Invalid):
+            self.store.read_passage(self.run_id, dict(read, target="read:999"))
+        self.doc[55]["text"] = "Human edit during lookup"
+        self.change("save")
+        reply = dict(operation="replace", target=self.doc[55]["id"], text="short")
+        with self.assertRaises(Invalid):
+            self.store.update(self.run_id, result=reply)
+        with patch("folio.agent.live_reply", side_effect=[read, reply]) as rpc:
+            Agent(self.store)._work(r, Event())
+            self.assertEqual(rpc.call_count, 2)
+            expanded = rpc.call_args.args[0]
+        self.assertNotIn("read", expanded["modelContext"]["outputSchema"]["properties"]["operation"]["enum"])
+        self.assertNotIn("PRIVATE", json.dumps(expanded["modelContext"]))
+        self.assertNotIn("Human edit", json.dumps(expanded["modelContext"]))
+        self.assertEqual(expanded["lookup"]["modelContext"], r["modelContext"])
+        self.assertEqual(self.store.state()["runs"][-1]["status"], "conflict")
+
+    def test_todo_and_note_insertions_require_review(self):
+        self.command("todo")
+        self.change("run-task")
+        proposal = dict(operation="insert", target="cmd", text="new")
+        self.store.update(self.run_id, result=proposal)
+        with self.assertRaises(Invalid):
+            self.change("accept", text="new", automatic=True)
+        self.change("reject")
+        self.doc[-2]["text"] = "Add another example."
+        note = self.change("start", mode="command", shortcut="note", commandId="cmd",
+                           prompt="Add another example.")["run"]
+        self.run_id = note["id"]
+        self.store.update(self.run_id, result=proposal)
+        with self.assertRaises(Invalid):
+            self.change("accept", text="new", automatic=True)
+        self.assertEqual(self.store.state()["doc"], self.doc)
+        self.change("accept", text="new")
+        self.assertEqual(self.store.state()["doc"][-2]["text"], "new")
+
+    def test_follow_up_only_carries_its_own_exchange(self):
+        r = self.command()
+        self.store.update(self.run_id, result=dict(operation="answer", target="", text="First or second?"))
+        self.doc.append(dict(id="other", kind="note", text="@now PRIVATE"))
+        with self.assertRaises(Invalid):
+            self.change("start", mode="command", shortcut="now", commandId="other",
+                        parentId=r["id"], prompt="Second")
+        reply = self.change("start", mode="command", shortcut="now", commandId="cmd",
+                            parentId=r["id"], prompt="Second")["run"]
+        self.assertEqual(reply["context"]["exchange"], [
+            dict(instruction=r["prompt"], answer="First or second?")])
+        self.assertNotIn("PRIVATE", json.dumps(reply["modelContext"]))

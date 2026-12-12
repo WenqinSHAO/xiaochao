@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from .context import command_context, model_context
+from .context import command_context, expand_context, model_context
 
 KINDS = {"p", "h1", "h2", "bullet", "number", "note"}
 ACTIVE = {"working", "ready", "conflict"}
@@ -50,7 +50,7 @@ def block(doc, target):
     return next((b for b in doc if b["id"] == target), None)
 
 
-def prepare_request(data, doc):
+def prepare_request(data, doc, parent=None):
     mode, target = data["mode"], data.get("target")
     require(mode in ("discuss", "revise", "command"), "Unknown mode.")
     prompt = data["prompt"].strip()
@@ -60,11 +60,23 @@ def prepare_request(data, doc):
     if mode == "command":
         command = block(doc, data.get("commandId"))
         require(target is None and command and command["kind"] == "note", "Choose a command line.")
-        match = re.fullmatch(r"@(now|todo|tdodo)\s+(.+)", command["text"].rstrip(), re.I)
-        require(match and match[1].lower().replace("tdodo", "todo") == data["shortcut"]
-                and match[2].strip() == prompt, "The command line changed.")
         run["commandId"] = command["id"]
         run["context"] = command_context(doc, command, prompt, data.get("detached", False))
+        if parent:
+            require(parent.get("commandId") == command["id"] and parent["status"] == "answered"
+                    and data["shortcut"] == "now", "Choose an answered command.")
+            run["parentId"] = parent["id"]
+            run["manual"] = parent.get("manual", parent.get("shortcut") != "now")
+            exchange = parent["context"].get("exchange", []) + [
+                dict(instruction=parent["prompt"], answer=parent["answer"])]
+            run["context"]["exchange"] = exchange[-3:]
+        elif data["shortcut"] == "note":
+            require(prompt == command["text"].strip(), "The editorial note changed.")
+            run["context"]["request"] = "Propose one edit based on this editorial note for manual review."
+        else:
+            match = re.fullmatch(r"@(now|todo|tdodo)\s+(.+)", command["text"].rstrip(), re.I)
+            require(match and match[1].lower().replace("tdodo", "todo") == data["shortcut"]
+                    and match[2].strip() == prompt, "The command line changed.")
     else:
         if target is not None or mode == "revise":
             require(base and base["kind"] != "note", "Choose a manuscript block.")
@@ -182,14 +194,21 @@ class Store:
                 require(op == "queue" or not current, "Finish the open request first.")
                 shortcut = data.get("shortcut")
                 if op == "queue" or shortcut is not None or data["mode"] == "command":
-                    require(data["mode"] in ("command", "discuss") and shortcut in ("now", "todo"),
+                    require(data["mode"] in ("command", "discuss") and shortcut in ("now", "todo", "note"),
                             "Invalid command.")
-                    require(op == "queue" or shortcut == "now", "To-dos must be queued.")
-                r = prepare_request(data, doc)
+                    require(op == "queue" or shortcut != "todo", "To-dos must be queued.")
+                    if shortcut == "note":
+                        require(op == "start" and data["mode"] == "command", "Invalid note request.")
+                parent = get_run(db, data["parentId"]) if data.get("parentId") else None
+                if parent:
+                    require(data["mode"] == "command" and op == "start", "Invalid follow-up.")
+                r = prepare_request(data, doc, parent)
                 require(r["prompt"], "Enter an instruction.")
                 r.update(id=uid(), baseRev=rev, events=[], adapter=adapter, appVersion="0.1")
                 if shortcut:
                     r["shortcut"] = shortcut
+                    if op == "queue" or shortcut == "note":
+                        r["manual"] = True
                 event(r, "queued" if op == "queue" else "working")
                 put(db, r)
                 return dict(rev=rev, run=r)
@@ -199,7 +218,7 @@ class Store:
                 if op == "run-task":
                     require(not current, "Finish the open request first.")
                     # Preserve the exact excerpt and request prepared when the task was written.
-                    r.update(adapter=adapter, dispatchRev=rev)
+                    r.update(adapter=adapter, dispatchRev=rev, manual=True)
                     event(r, "working")
                 else:
                     event(r, "dismissed")
@@ -219,7 +238,7 @@ class Store:
                 adjusted = text != r["proposal"]
                 automatic = data.get("automatic", False)
                 require(not automatic or (r.get("insertId") and r["target"] == r.get("commandId")
-                                          and not adjusted),
+                                          and not r.get("manual") and r.get("shortcut") == "now" and not adjusted),
                         "Only an unchanged insertion can be accepted automatically.")
                 if r.get("insertId"):
                     require(not block(doc, r["insertId"]), "Insertion already exists.")
@@ -245,6 +264,25 @@ class Store:
                 raise Invalid("Unknown action.")
             put(db, r)
             return dict(rev=rev, run=r)
+
+    def read_passage(self, key, result):
+        with self.transaction() as db:
+            r = get_run(db, key)
+            if r["status"] != "working":
+                return None
+            index = r["context"].get("index", [])
+            number = next((b["number"] for b in index if result.get("target") == f"read:{b['number']}"), None)
+            require(r["mode"] == "command" and number and result == dict(
+                operation="read", target=f"read:{number}", text=""), "Invalid passage request.")
+            original = db.execute("SELECT doc FROM revisions WHERE id=?", (r["baseRev"],)).fetchone()
+            r["lookup"] = dict(number=number, modelContext=r["modelContext"])
+            for field in ("thread", "turn", "model"):
+                if field in r:
+                    r["lookup"][field] = r.pop(field)
+            r["context"] = expand_context(json.loads(original[0]), r["context"], number)
+            r["modelContext"] = model_context(r)
+            put(db, r)
+            return r
 
     def _resolve_command(self, db, run, result):
         require(isinstance(result, dict) and set(result) == {"operation", "target", "text"},

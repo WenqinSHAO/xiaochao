@@ -201,6 +201,11 @@ export function editor(
           "Mod-Alt-1": () => format("h1"),
           "Mod-Alt-2": () => format("h2"),
           "Mod-Alt-0": () => format("p"),
+          // A trailing noneditable note widget can confuse native End navigation.
+          "Mod-End": (s, dispatch) => {
+            dispatch?.(s.tr.setSelection(TextSelection.atEnd(s.doc)).scrollIntoView());
+            return true;
+          },
           "Mod-Enter": () => {
             ui.revise();
             return true;
@@ -364,6 +369,19 @@ export function editor(
     view.dispatch(tr.setMeta("action", "Accepted"));
     view.dispatch(closeHistory(view.state.tr));
   }
+  function removeNote(id: string) {
+    const pos = locate(id);
+    const doc = view.state.doc;
+    const node = pos < 0 ? null : doc.nodeAt(pos);
+    if (!node || node.attrs.kind !== "note") return;
+    const tr = closeHistory(view.state.tr);
+    if (doc.childCount === 1)
+      tr.replaceWith(pos, pos + node.nodeSize, make({ kind: "p", id: uuid(), text: "" }));
+    else tr.delete(pos, pos + node.nodeSize);
+    view.dispatch(tr);
+    view.dispatch(closeHistory(view.state.tr));
+    view.focus();
+  }
   function jump(id: string) {
     const p = locate(id);
     if (p < 0) return;
@@ -388,5 +406,5 @@ export function editor(
   document
     .querySelectorAll<HTMLElement>("button[data-kind]")
     .forEach((b) => (b.onclick = () => toggle(b.dataset.kind!)));
-  return { get, current, refresh, replace, insertAfter, jump, toolbar, view };
+  return { get, current, refresh, replace, insertAfter, removeNote, jump, toolbar, view };
 }

@@ -15,8 +15,11 @@ type Run = (RevisionTarget | Discussion) & {
   prompt: string;
   adapter: string;
   modelContext?: ModelContext;
-  shortcut?: Shortcut["kind"];
+  shortcut?: Shortcut["kind"] | "note";
+  manual?: boolean;
   commandId?: string;
+  parentId?: string;
+  lookup?: { number: number; modelContext: ModelContext };
   insertId?: string;
   automatic?: boolean;
   proposal?: string;
@@ -88,6 +91,7 @@ let commandVersion = 0;
 let detached = false;
 let batch: string[] = [];
 let launchedCommand = "";
+let tasksOpen = false;
 const queued = () => runs.filter((r) => r.status === "queued");
 function current() {
   return runs.find(active);
@@ -205,7 +209,7 @@ function change(command: { op: string; [key: string]: unknown }, snapshot = ed.g
       if (command.op === "accept" && r?.status !== "accepted" && r?.status !== "adjusted")
         throw Error("Acceptance could not be confirmed. Reload to compare the saved text.");
       if (r) {
-        if (r.mode === "command" && ["start", "run-task"].includes(command.op))
+        if (r.mode === "command" && command.op === "start" && r.shortcut === "now" && !r.manual)
           launchedCommand = r.id;
         const index = runs.findIndex((v) => v.id === r.id);
         const previous = runs[index]?.status;
@@ -243,7 +247,7 @@ function showResult(r: Run) {
   observeTarget();
   if (r.id === launchedCommand && r.status !== "working") {
     launchedCommand = "";
-    if (r.status === "ready" && r.insertId && r.target === r.commandId && !conflict(r))
+    if (r.status === "ready" && r.insertId && r.target === r.commandId && !r.manual && !conflict(r))
       armInsertion(r.id);
   }
   render();
@@ -298,7 +302,7 @@ function openPanel(show: boolean, history = false) {
   $("#timeline").hidden = !historyOpen;
   $("#adapter").textContent = adapter === "Codex" || historyOpen ? "" : adapter;
   log.hidden = historyOpen;
-  $("#tasks").hidden = historyOpen || !queued().length;
+
   compose();
   if (show && !historyOpen) log.scrollTop = log.scrollHeight;
 }
@@ -316,9 +320,14 @@ function setDetached(value: boolean) {
 function compose() {
   const b = selected(),
     r = current();
-  $("#assistant").classList.toggle("has-work", !!r);
+  $("#assistant").classList.toggle("has-work", !!r && !r.commandId);
+  $("#locate-command").hidden = !r?.commandId;
+  $("#revise").hidden = !!r?.commandId;
+  if (r?.commandId)
+    $("#locate-command span").textContent = r.status === "working" ? "Working…" : "Review";
   const count = queued().length;
   $("#task-count").textContent = count ? String(count) : "";
+  $("#todos").hidden = !count;
   const ok = !!b && b.kind !== "note";
   prompt.disabled = busy || failed;
   const revise = mode === "revise";
@@ -536,14 +545,116 @@ function compare(r: Run & RevisionTarget, b: Block) {
   area.append(actions);
   return area;
 }
+async function removeNote(id: string, task?: Run) {
+  if (busy || failed || ed.view.composing || (task && (active(task) || batch.includes(task.id))))
+    return;
+  busy = true;
+  ed.removeNote(id);
+  await change(task?.status === "queued" ? { op: "dismiss", id: task.id } : { op: "save" });
+  busy = false;
+  render();
+}
+
+function followUp(r: Run) {
+  const box = el("div", "", "follow-up");
+  const input = document.createElement("textarea");
+  input.rows = 2;
+  input.maxLength = 12000;
+  input.placeholder = "Reply to this answer…";
+  input.setAttribute("aria-label", "Follow-up");
+  const send = () => {
+    const instruction = input.value.trim();
+    if (!instruction || busy || failed || current()) return;
+    void submitShortcut({ kind: "now", commandId: r.commandId!, instruction }, r.id);
+  };
+  input.onkeydown = (e) => {
+    if (e.isComposing) return;
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      box.remove();
+      ed.view.focus();
+    }
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      send();
+    }
+  };
+  box.append(input, button("Send", send, true));
+  return box;
+}
+
+function inlineNote(id: string, task: Run | undefined, targetExists: boolean) {
+  const area = el("div", "", "note-tools");
+  area.contentEditable = "false";
+  area.dataset.note = id;
+  const actions = el("div", "", "note-actions");
+  if (task) {
+    if (task.parentId) {
+      const parent = runs.find((r) => r.id === task.parentId);
+      if (parent) area.append(details("Previous answer", parent.answer || ""));
+      area.append(el("div", task.prompt, "follow-up-prompt"));
+    }
+    if (task.answer || task.error) {
+      const reply = el("div", task.answer || task.error, "inline-answer");
+      reply.setAttribute("role", "status");
+      area.append(reply);
+      if (task.answer && !current())
+        actions.append(
+          button("Reply", () => {
+            if (!area.querySelector(".follow-up")) area.append(followUp(task));
+            area.querySelector("textarea")?.focus();
+          }),
+        );
+    }
+    if (task.status === "queued") actions.append(taskActions(task, true));
+    if (task.status === "working") {
+      const elapsed = el("small", task.adapter);
+      elapsed.id = "elapsed";
+      actions.append(
+        elapsed,
+        button("Stop", () => decide(task, "cancel")),
+      );
+    } else if (active(task) && task.mode === "revise") {
+      if (!targetExists) {
+        area.append(details("Target deleted · suggested wording", task.proposal!));
+        actions.append(button("Discard", () => decide(task, "reject")));
+      } else if (task.target !== id) {
+        actions.append(button("Review edit", () => jump(task), true));
+      }
+    }
+    actions.append(savedContext(task));
+  }
+  if ((!task || task.shortcut === "note") && !current()) {
+    const propose = button("Propose edit", () => {
+      const instruction = block(id)?.text.trim();
+      if (!instruction) return alertUser("Write an editorial note first.");
+      if (instruction.length > 12000) return alertUser("Shorten the note to 12,000 characters.");
+      if (!busy && !current() && !failed)
+        void submitShortcut({ kind: "note", commandId: id, instruction });
+    });
+    propose.title = "Send this note and relevant manuscript passages for a suggestion";
+    actions.append(propose);
+  }
+  if (!task || (!active(task) && !batch.includes(task.id))) {
+    const remove = button("Remove", () => removeNote(id, task));
+    remove.title = "Remove from document · Undo restores the note";
+    actions.append(remove);
+  }
+  area.append(actions);
+  return area;
+}
+
 function decorations(doc: Node) {
   const r = current(),
     out: Decoration[] = [];
   const commands = new Map(runs.filter((x) => x.commandId).map((x) => [x.commandId, x]));
-  if (commands.size)
-    doc.forEach((node, pos) => {
-      const task = commands.get(node.attrs.id);
-      if (!task || node.attrs.kind !== "note") return;
+  const targetExists =
+    r?.mode === "revise" && doc.content.content.some((node) => node.attrs.id === r.target);
+  doc.forEach((node, pos) => {
+    if (node.attrs.kind !== "note") return;
+    const id = node.attrs.id;
+    const task = commands.get(id);
+    if (task) {
       const label = task.automatic
         ? "Inserted"
         : task.status === "answered"
@@ -552,11 +663,28 @@ function decorations(doc: Node) {
       out.push(
         Decoration.node(pos, pos + node.nodeSize, {
           class: "command-note",
-          "data-status": label,
+          "data-status": task.shortcut === "note" ? "Editorial note · " + label : label,
           "data-action": task.shortcut || "now",
         }),
       );
-    });
+    }
+    out.push(
+      Decoration.widget(pos + node.nodeSize, () => inlineNote(id, task, !!targetExists), {
+        key: [
+          "note",
+          id,
+          task?.id,
+          task?.status,
+          r?.id,
+          targetExists,
+          batch.includes(task?.id || ""),
+        ].join(":"),
+        side: -1,
+        stopEvent: () => true,
+        ignoreSelection: true,
+      }),
+    );
+  });
   if (r?.mode !== "revise" || (busy && r.status !== "working")) return out;
   doc.forEach((n, pos) => {
     if (n.attrs.id !== r.target) return;
@@ -605,14 +733,14 @@ function savedContext(r: Run) {
       ? details("Context supplied · r" + r.baseRev, before(r.base))
       : el("p", "No passage attached", "meta");
   const link = button("View context · r" + r.baseRev, () =>
-    inspectContext(context, r.mode, r.adapter, r.baseRev),
+    inspectContext(context, r.mode, r.adapter, r.baseRev, r.lookup),
   );
   link.className = "context-link";
   link.setAttribute("aria-haspopup", "dialog");
   return link;
 }
 function shortcutBlocked(command: Shortcut) {
-  if (commandVersion !== 3) return "Restart Folio to enable commands. Shift+Enter keeps this text.";
+  if (commandVersion !== 4) return "Restart Folio to enable commands. Shift+Enter keeps this text.";
   if (failed) return "Saving is unavailable. Keep this line until reconnected.";
   if (!command.instruction) return "Type an instruction.";
   if (command.instruction.length > 12000) return "Shorten this instruction to 12,000 characters.";
@@ -620,10 +748,12 @@ function shortcutBlocked(command: Shortcut) {
 }
 function shortcutHint(command: Shortcut) {
   const operation = command.kind === "todo" || current() || busy ? "Save for later" : "Run now";
-  const scope = detached ? "instruction only" : "auto-select passages";
-  return "Enter · " + operation + " · " + scope + "   /   Shift+Enter · Keep text";
+  return "Enter · " + operation + " · Auto-select passages   /   Shift+Enter · Keep text";
 }
-async function submitShortcut(command: Shortcut) {
+async function submitShortcut(
+  command: Omit<Shortcut, "kind"> & { kind: "now" | "todo" | "note" },
+  parentId?: string,
+) {
   const { kind, commandId, instruction } = command;
   const queue = kind === "todo" || !!current() || busy;
   if (!queue) {
@@ -632,13 +762,13 @@ async function submitShortcut(command: Shortcut) {
     touched = "";
   }
   alertUser();
-  if (!narrow()) openPanel(true);
+
   await change({
     op: queue ? "queue" : "start",
     mode: "command",
     shortcut: kind,
     commandId,
-    detached,
+    parentId,
     prompt: instruction,
   });
   if (!queue) busy = false;
@@ -655,50 +785,91 @@ async function runTask(id: string) {
   if (failed) batch = [];
   compose();
 }
+function taskActions(r: Run, inline = false) {
+  const actions = el("div", "", "task-row");
+  if (!current()) actions.append(button("Run", () => runTask(r.id)));
+  if (!inline && !batch.includes(r.id))
+    actions.append(
+      button("Dismiss", async () => {
+        if (busy || failed) return;
+        busy = true;
+        await change({ op: "dismiss", id: r.id });
+        busy = false;
+        render();
+      }),
+    );
+  return actions;
+}
+
 function taskList() {
   const tasks = $("#tasks");
   const waiting = queued();
-  tasks.hidden = historyOpen || !waiting.length;
+  if (!waiting.length) tasksOpen = false;
+  tasks.hidden = !tasksOpen;
+  $("#todos").setAttribute("aria-expanded", String(tasksOpen));
   tasks.replaceChildren();
-  if (!waiting.length) return;
+  if (!tasksOpen) return;
   const heading = el("div", "", "task-row");
-  heading.append(el("strong", "To-do · " + waiting.length));
-  if (!current() && waiting.length > 1) {
-    const runAll = button("Run all", () => {
-      if (busy || current() || failed) return;
-      batch = waiting.map((r) => r.id);
-      void runTask(batch[0]);
-    });
-    heading.append(runAll);
+  heading.append(el("strong", "To-dos · " + waiting.length));
+  if (!current()) {
+    heading.append(
+      button(
+        "Run all",
+        () => {
+          if (busy || current() || failed) return;
+          tasksOpen = false;
+          taskList();
+          batch = waiting.map((r) => r.id);
+          void runTask(batch[0]);
+        },
+        true,
+      ),
+    );
   } else if (batch.length > 1) heading.append(el("small", "Batch in progress"));
+  heading.append(
+    button("Close", () => {
+      tasksOpen = false;
+      taskList();
+    }),
+  );
   tasks.append(heading);
   for (const r of waiting) {
     const row = el("div", "", "task");
-    const actions = el("div", "", "task-row");
-    actions.append(savedContext(r));
-    if (!current()) actions.append(button("Run", () => runTask(r.id)));
-    if (!batch.includes(r.id))
-      actions.append(
-        button("Dismiss", async () => {
-          if (busy || failed) return;
-          busy = true;
-          await change({ op: "dismiss", id: r.id });
-          busy = false;
-          render();
-        }),
-      );
-    row.append(el("div", r.prompt), actions);
+    const go = () => {
+      tasksOpen = false;
+      taskList();
+      ed.jump(r.commandId!);
+    };
+    const label = r.commandId && block(r.commandId) ? button(r.prompt, go) : el("div", r.prompt);
+    const actions = taskActions(r);
+    if (r.commandId && block(r.commandId)?.kind === "note" && !batch.includes(r.id))
+      actions.append(button("Remove", () => removeNote(r.commandId!, r)));
+    actions.prepend(savedContext(r));
+    row.append(label, actions);
     tasks.append(row);
   }
 }
+
 function conversation() {
   const open = current();
   targetMissing = open?.mode === "revise" && !block(open.target);
   taskList();
   log.replaceChildren();
-  if (!runs.length) log.append($<HTMLTemplateElement>("#welcome").content.cloneNode(true));
+
   // Deferred requests belong at their actual dispatch time in the conversation.
-  const messages = runs.filter((r) => r.status !== "queued" && r.status !== "dismissed");
+  const notes = new Set(
+    ed
+      .get()
+      .filter((b) => b.kind === "note")
+      .map((b) => b.id),
+  );
+  const messages = runs.filter(
+    (r) =>
+      r.status !== "queued" &&
+      r.status !== "dismissed" &&
+      (!r.commandId || (active(r) && !notes.has(r.commandId))),
+  );
+  if (!messages.length) log.append($<HTMLTemplateElement>("#welcome").content.cloneNode(true));
   const started = (r: Run) => r.events.find((e) => e.status === "working")?.at ?? 0;
   messages.sort((a, b) => started(a) - started(b));
   for (const r of messages) {
@@ -830,9 +1001,23 @@ async function boot() {
       if (!current()) setMode("revise");
     },
   });
+  $("#locate-command").onclick = () => {
+    const r = current();
+    if (!r?.commandId) return;
+    tasksOpen = false;
+    taskList();
+    if (r.mode === "revise" && block(r.target)) jump(r);
+    else if (block(r.commandId)?.kind === "note") ed.jump(r.commandId);
+    else openPanel(true);
+  };
   $("#revise").onclick = () => setMode("revise");
   $("#discuss").onclick = () => setMode("discuss");
   $("#rewrite").onclick = () => setMode("revise");
+  $("#todos").onclick = () => {
+    if (narrow()) openPanel(false);
+    tasksOpen = !tasksOpen;
+    taskList();
+  };
   $("#assistant").onclick = () => openPanel(!!panel.hidden || historyOpen);
   $("#history").onclick = () => historyView().catch((e) => alertUser(e.message));
   $("#close").onclick = () => {
@@ -883,10 +1068,12 @@ async function boot() {
   ed.toolbar();
   updateCount();
   saved();
-  openPanel(!narrow() && (state.doc.some((b) => !!b.text) || !!runs.length));
+  openPanel(
+    !narrow() && !runs.at(-1)?.commandId && (state.doc.some((b) => !!b.text) || !!runs.length),
+  );
   conversation();
   if (current()?.status === "working") poll();
-  if (commandVersion !== 3)
+  if (commandVersion !== 4)
     alertUser("This server needs a restart for commands. Save your writing and restart Folio.");
 }
 boot().catch((err) => alertUser(err.message));

@@ -10,16 +10,17 @@ def terms(text):
         re.findall(r"[^\W_\u4e00-\u9fff]{4,}", text.casefold()))
 
 
-def command_context(doc, command, prompt, detached):
+def manuscript(doc):
+    return [b for b in doc if b["kind"] != "note" and b["text"].strip()]
+
+
+def command_context(doc, command, prompt, detached=False):
     """Select whole blocks locally. 'here' represents the command, never its note text."""
-    before, after = [], []
-    side = before
-    for b in doc:
-        if b == command:
-            side = after
-        elif not detached and b["kind"] != "note" and b["text"].strip():
-            side.append(b)
+    index = doc.index(command)
+    before = [] if detached else manuscript(doc[:index])
+    after = [] if detached else manuscript(doc[index+1:])
     blocks = before + after
+    title = next((b for b in blocks if b["kind"] == "h1"), None)
     heading = next((b for b in reversed(before) if b["kind"] in ("h1", "h2")), None)
     words = terms(prompt)
     budget = 12000
@@ -28,9 +29,11 @@ def command_context(doc, command, prompt, detached):
     # Prioritize explicit references and either side of the cursor. Include
     # orientation for requests like "tighten the opening" even from far away.
     opening = next((b for b in blocks if b["kind"] == "p"), None)
-    candidates = [b for score, b in relevant if score]
-    candidates += [*before[-1:], *after[:1], heading, *blocks[:1], opening,
-                   *reversed(before[-3:-1]), *after[1:3]]
+    candidates = [title, *reversed(before[-2:]), *after[:1]]
+    candidates.extend(b for score, b in relevant if score)
+    candidates += [heading, opening, *blocks[:1], *before[-3:-2], *after[1:3], *blocks[-1:]]
+    if len(blocks) <= 8:
+        candidates.extend(blocks)
     chosen = set()
     for b in candidates:
         if b and b["id"] not in chosen and len(b["text"]) <= budget:
@@ -39,7 +42,36 @@ def command_context(doc, command, prompt, detached):
             if len(chosen) == 8:
                 break
     excerpts = [dict(b, number=i) for i, b in enumerate(blocks, 1) if b["id"] in chosen]
-    return {"blocks": excerpts, "here": command["id"], "afterBlock": len(before)}
+    scope = {"blocks": excerpts, "here": command["id"], "afterBlock": len(before)}
+    if title and title["id"] in chosen:
+        scope["titleId"] = title["id"]
+    # A bounded index lets Codex locate another passage without giving it
+    # filesystem access. Previews never qualify as edit targets.
+    omitted = [(i, b) for i, b in enumerate(blocks, 1)
+               if b["id"] not in chosen and len(b["text"]) <= 12000]
+    omitted.sort(key=lambda pair: (pair[1]["kind"] not in ("h1", "h2"), abs(pair[0]-len(before))))
+    if omitted:
+        scope["index"] = [dict(number=i, kind=b["kind"], preview=b["text"][:80])
+                          for i, b in sorted(omitted[:40])]
+    return scope
+
+
+def expand_context(doc, scope, number):
+    """Read from the command's original revision. Allow only one expansion."""
+    blocks = manuscript(doc)
+    expanded = dict(scope)
+    del expanded["index"]
+    selected = {b["number"]: b for b in scope["blocks"]}
+    budget = 12000
+    for i in (number, number-1, number+1):
+        if i in selected or not 1 <= i <= len(blocks):
+            continue
+        b = blocks[i-1]
+        if len(b["text"]) <= budget:
+            selected[i] = dict(b, number=i)
+            budget -= len(b["text"])
+    expanded["blocks"] = [selected[i] for i in sorted(selected)]
+    return expanded
 
 
 def model_input(run):
@@ -52,17 +84,31 @@ def model_input(run):
 def model_context(run):
     if run["mode"] == "command":
         ids = [b["id"] for b in run["context"]["blocks"]]
-        task = ("Decide from the instruction whether to answer, insert or replace. "
-                "The blocks are manuscript excerpts in document order. Numbers can have gaps. "
-                "The command is at 'here', immediately after block number afterBlock (0 means start). "
-                "For questions, advice, ambiguous requests, missing targets or edits needing multiple "
-                "blocks, answer in text with target ''. Ask for clarification when needed. "
+        task = ("Work at the command in this manuscript. Decide whether to answer, insert or replace. "
+                "Read the supplied blocks in manuscript order. The command 'here' follows the "
+                "number in afterBlock. Numbers can have gaps. Use any previous exchange to understand "
+                "the latest instruction. Look around before asking the writer for context. "
+                "For title ideas use the main heading (titleId), opening and subject. Offer concrete "
+                "options as an answer. For 'above' search backwards for the nearest suitable passage. "
+                "For translation skip passages already in the requested language. When asked to add "
+                "the translation here, insert it at here and leave the source intact. "
+                "Answer questions and requests for options with target ''. If the evidence is insufficient, "
+                "the request is genuinely ambiguous or requires changing multiple blocks, answer and clarify. "
                 "For new prose, insert after 'here' by returning its ID, or after a supplied block "
                 "by ID if requested. For changes to existing text, replace exactly one supplied "
                 "block by ID, preserving unrelated wording. Never replace 'here'. "
                 "For edits return only the complete new block as plain text with no line breaks.")
-        fields = {"operation": {"type": "string", "enum": ["answer", "insert"] + (["replace"] if ids else [])},
-                  "target": {"type": "string", "enum": ["", run["commandId"], *ids]},
+        operations = ["answer", "insert"] + (["replace"] if ids else [])
+        targets = ["", run["commandId"], *ids]
+        if "index" in run["context"]:
+            task += (" The index gives previews of other passages. If a relevant passage is missing "
+                     "from blocks, read it before asking for clarification. Return operation 'read', "
+                     "target 'read:N' using its number N, and empty text. You can do this once. "
+                     "Only complete blocks are editable.")
+            operations.append("read")
+            targets.extend(f"read:{b['number']}" for b in run["context"]["index"])
+        fields = {"operation": {"type": "string", "enum": operations},
+                  "target": {"type": "string", "enum": targets},
                   "text": {"type": "string"}}
     elif run["mode"] == "revise":
         task = "Return one replacement paragraph. Plain text in the text field. No line breaks. Copy the target ID exactly."

@@ -34,7 +34,37 @@ def smoke(command=False):
         print("Live Codex proposal accepted and reopened:", r["proposal"])
 
 
+def examples():
+    # Keep both retries on disposable fixture text, including a Chinese block
+    # immediately before the request to translate into Chinese.
+    for prompt, index, expected in [
+        ("translate the above line into chinese and add here", 3, "insert"),
+        ("propose some alternative titles", 5, "answer"),
+    ]:
+        with TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "smoke.sqlite", True)
+            agent = Agent(store)
+            doc = store.state()["doc"]
+            doc.insert(index, dict(id="cmd", kind="note", text="@now " + prompt))
+            r = store.change(dict(op="start", rev=1, doc=doc, mode="command",
+                                  shortcut="now", commandId="cmd", prompt=prompt), agent.name)["run"]
+            agent.start(r)
+            while r["status"] == "working":
+                time.sleep(.25)
+                r = store.state()["runs"][0]
+            print(prompt, r.get("operation"), r.get("answer") or r.get("proposal") or r.get("error"))
+            assert r.get("operation") == expected
+            if expected == "insert":
+                assert r["target"] == "cmd" and r["status"] == "ready"
+            assert store.state()["doc"] == doc
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--command", action="store_true")
-    smoke(parser.parse_args().command)
+    parser.add_argument("--examples", action="store_true")
+    args = parser.parse_args()
+    if args.examples:
+        examples()
+    else:
+        smoke(args.command)

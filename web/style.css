@@ -764,3 +764,86 @@ del {
   text-decoration: underline;
   color: var(--ink);
 }
+#tasks {
+  position: sticky;
+  top: 72px;
+  z-index: 2;
+  max-width: 710px;
+  margin: 0 auto;
+  box-shadow: 0 6px 20px #211a1114;
+}
+#tasks .task > button {
+  text-align: left;
+  padding-left: 0;
+  overflow-wrap: anywhere;
+}
+.ProseMirror .note-tools {
+  font:
+    15px/1.55 "Lato",
+    system-ui,
+    sans-serif;
+  margin: -24px 0 18px;
+  padding: 0 4px 0 14px;
+  color: var(--ink);
+  white-space: normal;
+  cursor: auto;
+}
+.ProseMirror .command-note + .note-tools {
+  margin-top: -13px;
+}
+.note-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  color: var(--sub);
+}
+.note-actions button {
+  min-height: 28px;
+  font-size: 13px;
+  padding: 4px 7px;
+}
+.note-actions button:first-child {
+  color: var(--rust);
+}
+.note-actions button.primary {
+  color: white;
+}
+.inline-answer,
+.follow-up-prompt {
+  white-space: pre-wrap;
+  padding: 8px 6px;
+  user-select: text;
+}
+.follow-up-prompt {
+  color: var(--rust);
+}
+.follow-up {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 6px 0;
+}
+.follow-up textarea {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--line);
+  padding: 8px;
+  border-radius: 6px;
+  resize: vertical;
+}
+@media (max-width: 560px) {
+  #tasks {
+    top: 58px;
+  }
+  header button {
+    padding: 4px;
+  }
+  header .divider {
+    display: none;
+  }
+  #todos {
+    font-size: 12px;
+    gap: 3px;
+  }
+}

@@ -120,7 +120,13 @@ class Agent:
                     return
                 result = test_reply(run)
             else:
-                result = live_reply(run, stop, lambda meta: self.store.update(key, metadata=meta))
+                def record(meta):
+                    self.store.update(key, metadata=meta)
+                result = live_reply(run, stop, record)
+                if isinstance(result, dict) and result.get("operation") == "read" and not stop.is_set():
+                    expanded = self.store.read_passage(key, result)
+                    if expanded and not stop.is_set():
+                        result = live_reply(expanded, stop, record)
             if not stop.is_set():
                 if not isinstance(result, dict):
                     raise Invalid("No structured reply from Codex.")

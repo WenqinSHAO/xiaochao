@@ -18,12 +18,14 @@
       </div>
       <span class="divider"></span><span id="save" role="status">Opening…</span>
       <div class="grow"></div>
+      <button id="todos" aria-controls="tasks" aria-expanded="false" hidden>
+        To-dos <small id="task-count"></small>
+      </button>
       <button id="history" title="Revision history">
         <i data-icon="history"></i><span>History</span>
       </button>
       <button id="assistant" title="Toggle assistant" aria-controls="panel">
-        <i data-icon="panel"></i><span>Assistant</span
-        ><small id="task-count" title="Queued tasks"></small>
+        <i data-icon="panel"></i><span>Assistant</span>
       </button>
     </header>
     <div id="error" role="alert" hidden></div>
@@ -58,10 +60,14 @@
             <i data-icon="note"></i><span>Note</span>
           </button>
           <div class="grow"></div>
+          <button id="locate-command" hidden title="Go to active command">
+            <i data-icon="star"></i><span>Working…</span>
+          </button>
           <button id="revise" title="Revise current paragraph (Ctrl Enter)">
             <i data-icon="pen"></i><span>Revise</span>
           </button>
         </div>
+        <section id="tasks" aria-label="To-do list" hidden></section>
         <div id="editor"></div>
         <footer id="count"></footer>
       </section>
@@ -75,7 +81,6 @@
             <i data-icon="close"></i>
           </button>
         </div>
-        <section id="tasks" aria-label="To-do list" hidden></section>
         <section id="log" aria-label="Conversation"></section>
         <section id="compose">
           <div class="box">

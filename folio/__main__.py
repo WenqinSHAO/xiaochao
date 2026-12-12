@@ -56,7 +56,7 @@ class Handler(BaseHTTPRequestHandler):
             path, mime = ASSETS[self.path]
             return self.reply(s.assets[self.path], mime=mime)
         if self.path in ("/state", "/history"):
-            return self.reply(dict(s.store.state(self.path == "/history"), adapter=s.agent.name, commandVersion=3))
+            return self.reply(dict(s.store.state(self.path == "/history"), adapter=s.agent.name, commandVersion=4))
         return self.reply({}, 404)
 
     def do_POST(self):

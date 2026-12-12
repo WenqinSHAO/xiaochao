@@ -14,6 +14,7 @@ export async function inspectContext(
   mode: "discuss" | "revise" | "command",
   adapter: string,
   revision?: number,
+  lookup?: { number: number; modelContext: ModelContext },
 ) {
   const body = el("div", "Preparing preview…");
   $("#context-body").replaceChildren(body);
@@ -34,6 +35,14 @@ export async function inspectContext(
             ? "Discuss · passage attached"
             : "Discuss · question only";
     body.replaceChildren(el("div", scope, "label"));
+    if (lookup) {
+      const first = el("details");
+      first.append(
+        el("summary", "First request · Codex requested block " + lookup.number),
+        el("pre", JSON.stringify(lookup.modelContext, null, 2)),
+      );
+      body.append(first);
+    }
     if (adapter === "Test adapter") {
       body.append(el("p", "Test adapter · Simulated request. No model call."));
     }
