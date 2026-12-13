@@ -16,6 +16,15 @@
           /></svg
         >Folio
       </div>
+      <button
+        id="library-toggle"
+        aria-label="Artefacts"
+        title="Artefacts"
+        aria-controls="workspace"
+        aria-expanded="false"
+      >
+        <i data-icon="library"></i><span>Artefacts</span>
+      </button>
       <span class="divider"></span><span id="save" role="status">Opening…</span>
       <div class="grow"></div>
       <button id="todos" aria-controls="tasks" aria-expanded="false" hidden>
@@ -30,8 +39,80 @@
     </header>
     <div id="error" role="alert" hidden></div>
     <main>
+      <section id="workspace" aria-label="Artefacts" hidden>
+        <div class="panel-top">
+          <h2>Artefacts</h2>
+          <div class="grow"></div>
+          <button
+            id="refresh-files"
+            title="Refresh project files"
+            aria-label="Refresh project files"
+          >
+            <i data-icon="refresh"></i>
+          </button>
+          <button id="workspace-close" aria-label="Close artefacts">
+            <i data-icon="close"></i>
+          </button>
+        </div>
+        <div id="library">
+          <div class="library-bar">
+            <span id="project-root"></span>
+            <button id="browse" hidden>← Files</button>
+            <select id="sources" aria-label="Choose artefact" hidden></select>
+            <input
+              id="source-file"
+              type="file"
+              multiple
+              hidden
+              accept=".txt,.md,.markdown,.csv,.tsv,text/plain,text/markdown,text/csv"
+            />
+            <button id="import-files" title="Import text, Markdown, CSV or TSV">
+              Import files
+            </button>
+          </div>
+          <div id="annotation-warning" role="status" hidden></div>
+          <div id="source-error" role="alert" hidden></div>
+          <div id="source-list" tabindex="0" aria-label="Browse artefacts"></div>
+          <div id="disk-status" role="status" hidden></div>
+          <div id="reader" hidden>
+            <div id="source-heading"></div>
+            <small>Select a passage to comment or pin.</small>
+            <article id="source-body" tabindex="0" aria-label="Artefact text"></article>
+          </div>
+          <div id="pin-bar" hidden>
+            <small id="selection-size"></small>
+            <div class="source-actions">
+              <button id="comment" class="primary">Comment</button>
+              <button id="source-now">@now</button>
+              <button id="source-todo">@todo</button>
+              <button id="pin">Pin</button>
+            </div>
+          </div>
+          <details id="source-comments" hidden>
+            <summary></summary>
+            <div id="comment-list"></div>
+          </details>
+          <div id="source-compose" hidden>
+            <details id="pin-details">
+              <summary id="pin-count"></summary>
+              <div id="pinned"></div>
+            </details>
+            <button id="use-pins">Comment on pins</button>
+          </div>
+        </div>
+      </section>
       <section id="paper" aria-label="Manuscript">
-        <div id="tools" role="group" aria-label="Formatting">
+        <div id="tools" role="group" aria-label="Document tools">
+          <button
+            id="outline-toggle"
+            aria-label="Outline"
+            title="Document outline"
+            aria-controls="outline"
+            aria-expanded="false"
+          >
+            <i data-icon="outline"></i><span>Outline</span>
+          </button>
+          <span class="divider"></span>
           <button id="undo" aria-label="Undo" title="Undo (Ctrl Z)">
             <i data-icon="undo"></i>
           </button>
@@ -67,9 +148,14 @@
             <i data-icon="pen"></i><span>Revise</span>
           </button>
         </div>
-        <section id="tasks" aria-label="To-do list" hidden></section>
-        <div id="editor"></div>
-        <footer id="count"></footer>
+        <div id="document-body">
+          <nav id="outline" aria-label="Document headings" hidden></nav>
+          <div id="writing">
+            <section id="tasks" aria-label="To-do list" hidden></section>
+            <div id="editor"></div>
+            <footer id="count"></footer>
+          </div>
+        </div>
       </section>
       <aside id="panel" hidden>
         <div class="panel-top">

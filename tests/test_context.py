@@ -32,6 +32,9 @@ class ContextTest(unittest.TestCase):
                     if method == "account/read":
                         return {"account": True}
                     if method == "thread/start":
+                        self.assertEqual(params["cwd"], str(store.root))
+                        tools = [t["name"] for t in params["dynamicTools"]]
+                        self.assertEqual(tools, [] if mode == "revise" else ["write_artefact"])
                         sent["developerInstructions"] = params["developerInstructions"]
                         return {"thread": {"id": "thread"}}
                     if method == "turn/start":
@@ -46,7 +49,7 @@ class ContextTest(unittest.TestCase):
                     def emit(msg):
                         client.call_args.args[2](msg)
                     client.return_value.request.side_effect = rpc
-                    live_reply(run, threading.Event(), lambda _: None)
+                    live_reply(run, threading.Event(), lambda _: None, store)
                 self.assertEqual(sent, expected)
 
     def test_preview_cannot_attach_notes_or_omit_revision_target(self):

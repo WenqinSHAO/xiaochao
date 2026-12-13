@@ -29,6 +29,8 @@ type Snapshot = {
   headingCount?: number;
   exchange?: { instruction: string; answer: string }[];
   request?: string;
+  sources?: { title: string; text: string; note: string }[];
+  todo?: string;
   navigation?: {
     operation: string;
     start: number;
@@ -90,6 +92,25 @@ function manuscript(body: HTMLElement, input: Snapshot) {
   body.append(heading);
   const path = input.sectionPath.map((n) => blocks.find((b) => b.n === n)?.text || "Block " + n);
   if (path.length) body.append(el("div", path.join("  ›  "), "context-path"));
+  if (input.sources?.length) {
+    const sources = el("details", "", "source-evidence");
+    sources.setAttribute("open", "");
+    sources.append(
+      el(
+        "summary",
+        input.sources.length + " source excerpt" + (input.sources.length === 1 ? "" : "s"),
+      ),
+    );
+    input.sources.forEach((p, i) => {
+      const row = el("div");
+      row.append(el("strong", i + 1 + " · " + p.title), el("blockquote", p.text));
+      if (p.note) row.append(el("p", "Note · " + p.note));
+      sources.append(row);
+    });
+    body.append(sources);
+    marker.append(button("See source excerpts", () => sources.scrollIntoView({ block: "center" })));
+  }
+  if (input.todo) body.append(el("p", "Saved task · " + input.todo));
   if (input.request) body.append(el("p", input.request));
   if (input.exchange?.length) {
     const thread = el("details");

@@ -1,7 +1,8 @@
+import { workspace, Pin, Attachment } from "./workspace";
 import { Node } from "prosemirror-model";
 import { Decoration } from "prosemirror-view";
 import { diffWordsWithSpace } from "diff";
-import { editor, Block, Shortcut } from "./editor";
+import { editor, Block, Shortcut, parseShortcut } from "./editor";
 import { inspectContext, ModelContext, Lookup } from "./context";
 import { $, el, button, details, icon } from "./ui";
 
@@ -15,7 +16,9 @@ type Run = (RevisionTarget | Discussion) & {
   prompt: string;
   adapter: string;
   modelContext?: ModelContext;
-  shortcut?: Shortcut["kind"] | "note";
+  shortcut?: Shortcut["kind"] | "note" | "source";
+  sources?: Pin[];
+  deferred?: { text: string; modelContext: ModelContext };
   manual?: boolean;
   commandId?: string;
   parentId?: string;
@@ -25,6 +28,7 @@ type Run = (RevisionTarget | Discussion) & {
   automatic?: boolean;
   proposal?: string;
   answer?: string;
+  files?: { path?: string }[];
   error?: string;
   final?: string;
   revision?: number;
@@ -46,8 +50,9 @@ type State = {
   runs: Run[];
   adapter: string;
   history: Revision[];
+  sourceNotes: Record<string, Pin[]>;
 };
-type Response = { rev: number; run?: Run; duplicate?: boolean };
+type Response = { sources?: Pin[]; rev: number; run?: Run; duplicate?: boolean };
 const prompt = $<HTMLTextAreaElement>("#prompt"),
   panel = $("#panel"),
   log = $("#log");
@@ -72,6 +77,11 @@ const statusName = (s: string) =>
     failed: "Failed",
     interrupted: "Interrupted",
   })[s] || s;
+let side: ReturnType<typeof workspace>;
+const sourceNotes = new Map<string, Pin[]>();
+function updateReader() {
+  side?.update(ed.get(), sourceNotes, runs);
+}
 let rev = 0,
   adapter = "",
   runs: Run[] = [],
@@ -154,6 +164,7 @@ function observeTarget() {
 }
 function changed(action: string) {
   updateCount();
+  updateReader();
   if (action === "Accepted") return;
   const old = touched;
   observeTarget();
@@ -196,15 +207,21 @@ function change(command: { op: string; [key: string]: unknown }, snapshot = ed.g
         // the version-checked save, never a turn or an optimistic acceptance.
         if (
           !(error instanceof Rejected) ||
-          !(command.shortcut || ["run-task", "dismiss"].includes(command.op))
+          !(command.shortcut || ["run-task", "dismiss", "attach"].includes(command.op))
         )
           throw error;
         response = await request("/change", { ...input, op: "save" });
         batch = [];
-        alertUser("Task not started. " + error.message + " Your writing was saved.");
+        alertUser(
+          (command.op === "attach" ? "Excerpt not attached. " : "Task not started. ") +
+            error.message +
+            " Your writing was saved.",
+        );
       }
       if (response.duplicate && command.op === "accept")
         throw Error("Request was already decided. Reload to review the saved version.");
+      if (command.op === "attach" && response.sources)
+        sourceNotes.set(String(command.commandId), response.sources);
       rev = response.rev;
       const r = response.run;
       if (command.op === "accept" && r?.status !== "accepted" && r?.status !== "adjusted")
@@ -295,6 +312,7 @@ function poll() {
 }
 
 function openPanel(show: boolean, history = false) {
+  if (show && side?.overlay()) side.close();
   historyOpen = history && show;
   panel.hidden = !show;
   $("#assistant").setAttribute("aria-expanded", String(show && !historyOpen));
@@ -584,19 +602,38 @@ function followUp(r: Run) {
   return box;
 }
 
-function inlineNote(id: string, task: Run | undefined, targetExists: boolean) {
+function inlineNote(id: string, task: Run | undefined, targetExists: boolean, action: string) {
   const area = el("div", "", "note-tools");
   area.contentEditable = "false";
   area.dataset.note = id;
   const actions = el("div", "", "note-actions");
+  const sources = task?.sources || sourceNotes.get(id);
+  if (sources) {
+    const links = el("div", "", "source-links");
+    sources.forEach((pin, i) => {
+      const link = button(i + 1 + " · " + pin.title, () => side.open(pin.source, pin));
+      link.title = pin.text;
+      links.append(link);
+    });
+    area.append(links);
+    if (!task) {
+      const preview = button("Preview context", () => void sourceRequest(id, true));
+      preview.className = "source-preview";
+      const send = button(action, () => void sourceRequest(id, false), true);
+      send.classList.add("source-send");
+      actions.append(preview, send);
+    }
+  }
   if (task) {
+    if (task.deferred && task.status === "queued")
+      area.append(el("div", task.deferred.text, "deferred-task"));
     if (task.parentId) {
       const parent = runs.find((r) => r.id === task.parentId);
       if (parent) area.append(details("Previous answer", parent.answer || ""));
       area.append(el("div", task.prompt, "follow-up-prompt"));
     }
     if (task.answer || task.error) {
-      const reply = el("div", task.answer || task.error, "inline-answer");
+      const reply = agentResponse(task, "inline-answer");
       reply.setAttribute("role", "status");
       area.append(reply);
       if (task.answer && !current())
@@ -625,7 +662,7 @@ function inlineNote(id: string, task: Run | undefined, targetExists: boolean) {
     }
     actions.append(savedContext(task));
   }
-  if ((!task || task.shortcut === "note") && !current()) {
+  if (!sources && (!task || task.shortcut === "note") && !current()) {
     const propose = button("Propose edit", () => {
       const instruction = block(id)?.text.trim();
       if (!instruction) return alertUser("Write an editorial note first.");
@@ -655,6 +692,18 @@ function decorations(doc: Node) {
     if (node.attrs.kind !== "note") return;
     const id = node.attrs.id;
     const task = commands.get(id);
+    const action =
+      sourceNotes.has(id) && parseShortcut(node.textContent, id)?.kind === "todo"
+        ? "Queue to-do"
+        : "Ask Codex";
+    if (!task && sourceNotes.has(id)) {
+      out.push(
+        Decoration.node(pos, pos + node.nodeSize, {
+          class: "source-note",
+          "data-empty": node.textContent ? "false" : "true",
+        }),
+      );
+    }
     if (task) {
       const label = task.automatic
         ? "Inserted"
@@ -670,10 +719,12 @@ function decorations(doc: Node) {
       );
     }
     out.push(
-      Decoration.widget(pos + node.nodeSize, () => inlineNote(id, task, !!targetExists), {
+      Decoration.widget(pos + node.nodeSize, () => inlineNote(id, task, !!targetExists, action), {
         key: [
           "note",
           id,
+          sourceNotes.has(id),
+          action,
           task?.id,
           task?.status,
           r?.id,
@@ -752,11 +803,12 @@ function shortcutHint(command: Shortcut) {
   return "Enter · " + operation + " · Auto-select passages   /   Shift+Enter · Keep text";
 }
 async function submitShortcut(
-  command: Omit<Shortcut, "kind"> & { kind: "now" | "todo" | "note" },
+  command: Omit<Shortcut, "kind"> & { kind: "now" | "todo" | "note" | "source" },
   parentId?: string,
 ) {
   const { kind, commandId, instruction } = command;
   const queue = kind === "todo" || !!current() || busy;
+  if (kind === "source" && queue) return alertUser("Finish the open request or use @todo.");
   if (!queue) {
     busy = true;
     draft = undefined;
@@ -768,6 +820,7 @@ async function submitShortcut(
     op: queue ? "queue" : "start",
     mode: "command",
     shortcut: kind,
+    attached: !parentId && sourceNotes.has(commandId) && block(commandId)?.kind === "note",
     commandId,
     parentId,
     prompt: instruction,
@@ -841,7 +894,8 @@ function taskList() {
       taskList();
       ed.jump(r.commandId!);
     };
-    const label = r.commandId && block(r.commandId) ? button(r.prompt, go) : el("div", r.prompt);
+    const task = r.deferred?.text || r.prompt;
+    const label = r.commandId && block(r.commandId) ? button(task, go) : el("div", task);
     const actions = taskActions(r);
     if (r.commandId && block(r.commandId)?.kind === "note" && !batch.includes(r.id))
       actions.append(button("Remove", () => removeNote(r.commandId!, r)));
@@ -894,7 +948,7 @@ function conversation() {
     );
     if (r.mode === "command" && r.status === "working")
       row.append(el("small", "Choosing a passage and response…"));
-    if (r.answer || r.error) row.append(el("div", r.answer || r.error, "reply"));
+    if (r.answer || r.error) row.append(agentResponse(r, "reply"));
     if (r.proposal && !active(r)) row.append(details("Original suggestion", r.proposal));
     const actions = el("div", "", "actions");
     if (active(r)) {
@@ -935,6 +989,7 @@ function conversation() {
   log.scrollTop = log.scrollHeight;
 }
 function render() {
+  updateReader();
   ed.refresh();
   conversation();
   compose();
@@ -974,6 +1029,13 @@ async function historyView() {
         : r.adapter + " · Based on r" + r.baseRev,
     );
     if (r.modelContext) d.append(savedContext(r));
+    if (r.deferred)
+      d.append(
+        el("p", "Deferred · " + r.deferred.text),
+        button("Initial context", () =>
+          inspectContext(r.deferred!.modelContext, "command", r.adapter, r.baseRev),
+        ),
+      );
     if (r.proposal) d.append(el("p", "Original suggestion\n" + r.proposal));
     if (r.final) d.append(el("p", "Accepted in r" + r.revision + "\n" + r.final));
     if (r.answer || r.error) d.append(el("p", r.answer || r.error));
@@ -984,13 +1046,60 @@ async function historyView() {
   }
   openPanel(true, true);
 }
+function agentResponse(r: Run, cls: string) {
+  const reply = el("div", r.answer || r.error, cls);
+  const links = el("div", "", "source-links");
+  for (const { path } of r.files || []) {
+    if (path) links.append(button(path, () => side.open(path)));
+  }
+  if (links.childElementCount) reply.append(links);
+  return reply;
+}
+
+async function comment(refs: Attachment, prefix: string) {
+  if (failed || ed.view.composing || busy) return alertUser("Finish the current action first.");
+  const commandId = crypto.randomUUID();
+  const anchor = ed.current().id;
+  alertUser();
+  ed.insertAfter(anchor, commandId, prefix, "note");
+  await change({ op: "attach", commandId, ...refs });
+  render();
+  if (sourceNotes.has(commandId) && ed.current().id === anchor) ed.jump(commandId, true);
+}
+
+async function sourceRequest(commandId: string, preview: boolean) {
+  const text = block(commandId)?.text || "";
+  const command = parseShortcut(text, commandId) || {
+    kind: "source" as const,
+    commandId,
+    instruction: text.trim(),
+  };
+  const { kind, instruction } = command;
+  if (!instruction && (!preview || kind !== "source"))
+    return alertUser("Write a comment or instruction first.");
+  if (instruction.length > 12000) return alertUser("Shorten the instruction to 12,000 characters.");
+  if (!preview && !failed && !busy) return submitShortcut(command);
+  if (!preview) return;
+  const data = {
+    op: "preview",
+    attached: true,
+    commandId,
+    shortcut: kind,
+    prompt: instruction,
+    doc: ed.get(),
+  };
+  await inspectContext(request("/library", data), "command", adapter);
+}
+
 async function boot() {
   const state: State = await request("/state");
   commandVersion = state.commandVersion ?? 0;
   rev = state.rev;
   runs = state.runs;
   adapter = state.adapter;
+  for (const [id, refs] of Object.entries(state.sourceNotes)) sourceNotes.set(id, refs);
   ed = editor(state.doc, {
+    linkedNote: (id) => sourceNotes.has(id) && !runs.some((r) => r.commandId === id),
     change: changed,
     shortcut: submitShortcut,
     shortcutHint,
@@ -1002,7 +1111,15 @@ async function boot() {
       if (!current()) setMode("revise");
     },
   });
+  side = workspace({
+    request,
+    hideAssistant: () => openPanel(false),
+    comment,
+    jump: (id) => ed.jump(id, true),
+  });
+  updateReader();
   $("#locate-command").onclick = () => {
+    if (side.overlay()) side.close();
     const r = current();
     if (!r?.commandId) return;
     tasksOpen = false;
@@ -1016,6 +1133,7 @@ async function boot() {
   $("#rewrite").onclick = () => setMode("revise");
   $("#todos").onclick = () => {
     if (narrow()) openPanel(false);
+    if (side.overlay()) side.close();
     tasksOpen = !tasksOpen;
     taskList();
   };
@@ -1062,7 +1180,8 @@ async function boot() {
       !e.isComposing &&
       !$<HTMLDialogElement>("#inspector").open
     ) {
-      openPanel(false);
+      if (side.visible() && panel.hidden) side.close();
+      else openPanel(false);
       ed.view.focus();
     }
   });

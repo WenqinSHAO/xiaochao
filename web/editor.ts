@@ -20,6 +20,15 @@ export type Shortcut = {
   commandId: string;
   instruction: string;
 };
+export function parseShortcut(line: string, commandId: string): Shortcut | null {
+  const match = /^@(now|todo|tdodo)(?:\s+(.+))?$/i.exec(line.trimEnd());
+  if (!match) return null;
+  return {
+    kind: match[1].toLowerCase() === "now" ? "now" : "todo",
+    instruction: match[2]?.trim() || "",
+    commandId,
+  };
+}
 const uuid = () => crypto.randomUUID();
 const schema = new Schema({
   nodes: {
@@ -51,6 +60,7 @@ export function editor(
     flush: () => void;
     select: () => void;
     revise: () => void;
+    linkedNote: (id: string) => boolean;
     shortcut: (command: Shortcut) => void;
     shortcutHint: (command: Shortcut) => string;
     shortcutBlocked: (command: Shortcut) => string;
@@ -88,7 +98,7 @@ export function editor(
     const node = $from.parent;
     return empty &&
       node.attrs.id === typedBlock &&
-      node.attrs.kind === "p" &&
+      (node.attrs.kind === "p" || (node.attrs.kind === "note" && ui.linkedNote(node.attrs.id))) &&
       $from.parentOffset === node.content.size
       ? node.textContent
       : "";
@@ -116,15 +126,7 @@ export function editor(
       return true;
     };
   function shortcut(s: EditorState): Shortcut | null {
-    const line = commandLine(s).trimEnd();
-    const match = /^@(now|todo|tdodo)(?:\s+(.+))?$/i.exec(line);
-    if (!match) return null;
-    const { $from } = s.selection;
-    return {
-      kind: match[1].toLowerCase() === "now" ? "now" : "todo",
-      instruction: match[2]?.trim() || "",
-      commandId: $from.parent.attrs.id,
-    };
+    return parseShortcut(commandLine(s), s.selection.$from.parent.attrs.id);
   }
   const submitShortcut: Command = (s, dispatch) => {
     if (view.composing) return false;
@@ -133,6 +135,12 @@ export function editor(
     if (!command) return false;
     if (!dispatch || ui.shortcutBlocked(command)) return true;
     const { $from } = s.selection;
+    if ($from.parent.attrs.kind === "note") {
+      typedBlock = null;
+      refresh();
+      ui.shortcut(command);
+      return true;
+    }
     // Keep the command as a private note. The next paragraph belongs to the writer.
     const tr = closeHistory(s.tr).setNodeAttribute($from.before(), "kind", "note");
     tr.split($from.end(), 1, [{ type: schema.nodes.block, attrs: { kind: "p", id: uuid() } }]);
@@ -177,8 +185,50 @@ export function editor(
       return tr.docChanged ? tr : undefined;
     },
   });
-  const select = $<HTMLSelectElement>("select");
+  const select = $<HTMLSelectElement>("#type select");
+  const outline = $("#outline");
+  const outlineToggle = $("#outline-toggle");
+  let lastOutline = "";
+  function updateOutline() {
+    if (outline.hidden) return;
+    const headings: Block[] = [];
+    let active = "";
+    const cursor = view.state.selection.$from.index(0);
+    view.state.doc.forEach((node, _, index) => {
+      const { id, kind } = node.attrs;
+      if (kind !== "h1" && kind !== "h2") return;
+      headings.push({ id, kind, text: node.textContent });
+      if (index <= cursor) active = id;
+    });
+    const key = JSON.stringify(headings);
+    if (key !== lastOutline) {
+      lastOutline = key;
+      outline.replaceChildren();
+      if (!headings.length)
+        outline.append(
+          el("p", "Choose Heading 1 or Heading 2 in the editor to add a section.", "side-empty"),
+        );
+      for (const h of headings) {
+        const link = button(h.text.trim() || "Untitled section", () => jump(h.id));
+        link.dataset.level = h.kind;
+        link.dataset.block = h.id;
+        outline.append(link);
+      }
+    }
+    for (const item of outline.querySelectorAll("button")) {
+      const current = item.dataset.block === active;
+      if (current && item.getAttribute("aria-current") !== "location")
+        item.scrollIntoView({ block: "nearest" });
+      item.setAttribute("aria-current", current ? "location" : "false");
+    }
+  }
+  outlineToggle.onclick = () => {
+    outline.hidden = !outline.hidden;
+    outlineToggle.setAttribute("aria-expanded", String(!outline.hidden));
+    updateOutline();
+  };
   function toolbar() {
+    updateOutline();
     select.value = current().kind || "p";
     $<HTMLButtonElement>("#undo").disabled = !undoDepth(view.state);
     $<HTMLButtonElement>("#redo").disabled = !redoDepth(view.state);
@@ -361,12 +411,12 @@ export function editor(
     view.dispatch(tr.setMeta("action", "Accepted"));
     view.dispatch(closeHistory(view.state.tr));
   }
-  function insertAfter(id: string, newId: string, text: string) {
+  function insertAfter(id: string, newId: string, text: string, kind: "p" | "note" = "p") {
     const pos = locate(id);
     if (pos < 0 || locate(newId) >= 0) throw Error("Invalid insertion point");
     const tr = closeHistory(view.state.tr);
-    tr.insert(pos + tr.doc.nodeAt(pos)!.nodeSize, make({ id: newId, kind: "p", text }));
-    view.dispatch(tr.setMeta("action", "Accepted"));
+    tr.insert(pos + tr.doc.nodeAt(pos)!.nodeSize, make({ id: newId, kind, text }));
+    view.dispatch(tr.setMeta("action", kind === "note" ? "Edited" : "Accepted"));
     view.dispatch(closeHistory(view.state.tr));
   }
   function removeNote(id: string) {
@@ -382,11 +432,12 @@ export function editor(
     view.dispatch(closeHistory(view.state.tr));
     view.focus();
   }
-  function jump(id: string) {
+  function jump(id: string, end = false) {
     const p = locate(id);
     if (p < 0) return;
     const tr = view.state.tr;
-    view.dispatch(tr.setSelection(TextSelection.create(tr.doc, p + 1)));
+    const offset = end ? tr.doc.nodeAt(p)!.content.size : 0;
+    view.dispatch(tr.setSelection(TextSelection.create(tr.doc, p + 1 + offset)));
     (view.nodeDOM(p) as HTMLElement)?.scrollIntoView({ block: "center" });
     view.focus();
   }

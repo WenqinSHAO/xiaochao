@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+from . import annotations, library, project
 from .context import command_context, model_context, navigate
 
 KINDS = {"p", "h1", "h2", "bullet", "number", "note"}
@@ -50,7 +51,16 @@ def block(doc, target):
     return next((b for b in doc if b["id"] == target), None)
 
 
-def prepare_request(data, doc, parent=None):
+def command_sources(db, data):
+    if data.get("attached"):
+        refs = library.note_sources(db, data["commandId"])
+        require(refs and not data.get("pins"), "Reopen the linked note to check its sources.")
+        return refs
+    if data.get("shortcut") == "source":
+        return library.excerpts(db, data["pins"])
+
+
+def prepare_request(data, doc, parent=None, sources=None):
     mode, target = data["mode"], data.get("target")
     require(mode in ("discuss", "revise", "command"), "Unknown mode.")
     prompt = data["prompt"].strip()
@@ -70,6 +80,9 @@ def prepare_request(data, doc, parent=None):
             exchange = parent["context"].get("exchange", []) + [
                 dict(instruction=parent["prompt"], answer=parent["answer"])]
             run["context"]["exchange"] = exchange[-3:]
+            sources = parent.get("sources")
+        elif data["shortcut"] == "source":
+            require(sources and prompt == command["text"].strip(), "Choose saved excerpts and enter an instruction.")
         elif data["shortcut"] == "note":
             require(prompt == command["text"].strip(), "The editorial note changed.")
             run["context"]["request"] = "Propose one edit based on this editorial note for manual review."
@@ -81,6 +94,12 @@ def prepare_request(data, doc, parent=None):
         if target is not None or mode == "revise":
             require(base and base["kind"] != "note", "Choose a manuscript block.")
         run["context"] = {"paragraph": base["text"]} if base else {}
+    if data.get("shortcut"):
+        run["shortcut"] = data["shortcut"]
+    if sources:
+        run["manual"] = True
+        run["sources"] = sources
+        run["context"]["sources"] = [{k: p[k] for k in ("title", "text", "note")} for p in sources]
     run["modelContext"] = model_context(run)
     return run
 
@@ -128,7 +147,11 @@ class Store:
     def __init__(self, path, demo=False):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.root = self.path.parent.resolve()
+        self.annotation_warnings = []
         with self.transaction() as db:
+            annotations.setup(db)
+            library.setup(db, self.root)
             db.execute("""CREATE TABLE IF NOT EXISTS revisions(
                        id INTEGER PRIMARY KEY, parent INTEGER, at REAL, actor TEXT,
                        action TEXT, run TEXT, doc TEXT)""")
@@ -149,13 +172,33 @@ class Store:
             db.execute("BEGIN IMMEDIATE")
             with db:
                 yield db
+            # Disk annotations are a projection. Never roll back manuscript edits on a file conflict.
+            if db.total_changes:
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    if any(db.execute("SELECT 1 FROM " + name + " LIMIT 1").fetchone()
+                           for name in ("source_notes", "pins", "annotation_exports", "artefacts")):
+                        self.annotation_warnings = annotations.sync(db, self.root, head(db)[1],
+                                                                    runs(db), library.excerpts(db))
         finally:
             db.close()
+
+    def artefacts(self, data):
+        if data["op"] == "tree":
+            return {"items": project.scan(self.root), "warnings": self.annotation_warnings}
+        with self.transaction() as db:
+            if data["op"] == "preview":
+                validate(data["doc"])
+                data = dict(data, mode="command", shortcut=data.get("shortcut", "source"))
+                return prepare_request(data, data["doc"], sources=command_sources(db, data))["modelContext"]
+            return library.library(db, self.root, data)
 
     def state(self, history=False):
         with self.transaction() as db:
             rev, doc = head(db)
-            result = dict(rev=rev, doc=doc, runs=runs(db))
+            links = {b["id"]: refs for b in doc if b["kind"] == "note"
+                     and (refs := library.note_sources(db, b["id"]))}
+            result = dict(rev=rev, doc=doc, runs=runs(db), sourceNotes=links)
             if history:
                 db.row_factory = sqlite3.Row
                 result["history"] = [dict(row, doc=json.loads(row["doc"]))
@@ -174,6 +217,11 @@ class Store:
             require(data["rev"] == rev, "Another tab saved changes. Copy your unsaved text before reloading.")
             incoming = data["doc"]
             validate(incoming)
+            if op == "attach":
+                key = data["commandId"]
+                note = block(incoming, key)
+                require(note and note["kind"] == "note" and not block(doc, key), "Choose a new note.")
+                refs = library.attach(db, self.root, key, data)
             current = next((r for r in reversed(runs(db)) if r["status"] in ACTIVE), None)
             if doc != incoming:
                 action = data.get("action", "Edited")
@@ -188,27 +236,28 @@ class Store:
                     event(current, "conflict")
                 put(db, current)
 
+            if op == "attach":
+                return dict(rev=rev, run=current, sources=refs)
             if op == "save":
                 return dict(rev=rev, run=current)
             if op in ("start", "queue"):
                 require(op == "queue" or not current, "Finish the open request first.")
                 shortcut = data.get("shortcut")
                 if op == "queue" or shortcut is not None or data["mode"] == "command":
-                    require(data["mode"] in ("command", "discuss") and shortcut in ("now", "todo", "note"),
+                    require(data["mode"] in ("command", "discuss") and shortcut in ("now", "todo", "note", "source"),
                             "Invalid command.")
                     require(op == "queue" or shortcut != "todo", "To-dos must be queued.")
-                    if shortcut == "note":
+                    if shortcut in ("note", "source"):
                         require(op == "start" and data["mode"] == "command", "Invalid note request.")
                 parent = get_run(db, data["parentId"]) if data.get("parentId") else None
                 if parent:
                     require(data["mode"] == "command" and op == "start", "Invalid follow-up.")
-                r = prepare_request(data, doc, parent)
+                sources = command_sources(db, data) if data["mode"] == "command" else None
+                r = prepare_request(data, doc, parent, sources)
                 require(r["prompt"], "Enter an instruction.")
                 r.update(id=uid(), baseRev=rev, events=[], adapter=adapter, appVersion="0.1")
-                if shortcut:
-                    r["shortcut"] = shortcut
-                    if op == "queue" or shortcut == "note":
-                        r["manual"] = True
+                if op == "queue" or shortcut in ("note", "source"):
+                    r["manual"] = True
                 event(r, "queued" if op == "queue" else "working")
                 put(db, r)
                 return dict(rev=rev, run=r)
@@ -219,6 +268,9 @@ class Store:
                     require(not current, "Finish the open request first.")
                     # Preserve the exact excerpt and request prepared when the task was written.
                     r.update(adapter=adapter, dispatchRev=rev, manual=True)
+                    if r.get("deferred"):
+                        r["context"]["todo"] = r["deferred"]["text"]
+                        r["modelContext"] = model_context(r)
                     event(r, "working")
                 else:
                     event(r, "dismissed")
@@ -304,6 +356,16 @@ class Store:
                 "Invalid command reply.")
         op, target = result["operation"], result["target"]
         run["operation"] = op
+        if op == "todo":
+            require(run.get("shortcut") == "source" and not run.get("deferred")
+                    and target == "" and line(result["text"]) and 0 < len(result["text"].strip()) <= 1000,
+                    "Invalid deferred task.")
+            run["deferred"] = dict(text=result["text"], modelContext=run["modelContext"])
+            for field in ("thread", "turn", "model"):
+                if field in run:
+                    run["deferred"][field] = run.pop(field)
+            event(run, "queued")
+            return None
         if op == "answer":
             require(target == "", "Answers cannot target text.")
             run["mode"] = "discuss"
@@ -331,6 +393,24 @@ class Store:
             run["overlap"] = True
         return result
 
+    def write_output(self, key, path, text):
+        """Only explicit file tool calls can create an agent output."""
+        with self.transaction() as db:
+            run = get_run(db, key)
+            require(run["status"] == "working" and run["mode"] != "revise", "No active file request.")
+            require(isinstance(path, str) and len(path) <= 500 and
+                    Path(path).suffix.lower() in (".md", ".markdown", ".txt", ".csv", ".tsv") and
+                    Path(path).name.casefold() not in ("agents.md", "agents.override.md", "skill.md"),
+                    "Choose a project-relative Markdown, text, CSV or TSV filename.")
+            require(len(run.get("files", [])) < 20, "File limit reached for this turn.")
+            source = library.save_file(db, self.root, Path(path).name, project.kind(path), text,
+                                       run=run["id"], path=path)
+            file = dict(path=source["path"], title=Path(source["path"]).name, kind=source["kind"],
+                        source=source["id"])
+            run.setdefault("files", []).append(file)
+            put(db, run)
+            return file["path"]
+
     def update(self, key, *, result=None, error=None, metadata=None):
         with self.transaction() as db:
             r = get_run(db, key)
@@ -344,6 +424,9 @@ class Store:
             elif result is not None:
                 if r["mode"] == "command":
                     result = self._resolve_command(db, r, result)
+                    if result is None:
+                        put(db, r)
+                        return
                 if r["mode"] == "discuss":
                     require(isinstance(result, dict) and set(result) == {"answer"}
                             and isinstance(result["answer"], str) and result["answer"].strip(),

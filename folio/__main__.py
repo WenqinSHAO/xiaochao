@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
+from .library import LibraryError
 from .store import Invalid, Store, dump, preview
 from .agent import Agent
 
@@ -61,7 +62,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         s = self.server
-        if (self.path not in ("/change", "/preview") or self.headers.get("Host") != s.host
+        if (self.path not in ("/change", "/preview", "/library") or self.headers.get("Host") != s.host
                 or self.headers.get("Origin") != "http://" + s.host or not self.authenticated()
                 or self.headers.get_content_type() != "application/json"):
             return self.reply({"error": "Session expired. Open a new login link."}, 403)
@@ -70,6 +71,8 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < n <= 8_000_000:
                 raise Invalid("Request exceeds 8 MB.")
             data = json.loads(self.rfile.read(n))
+            if self.path == "/library":
+                return self.reply(s.store.artefacts(data))
             if self.path == "/preview":
                 return self.reply(preview(data))
             result = s.store.change(data, s.agent.name)
@@ -77,7 +80,7 @@ class Handler(BaseHTTPRequestHandler):
                 s.agent.start(result["run"])
             if data["op"] == "cancel":
                 s.agent.stop(data["id"])
-        except Invalid as exc:
+        except (Invalid, LibraryError) as exc:
             return self.reply({"error": str(exc)}, 409)
         except (ValueError, KeyError, TypeError, AttributeError):
             return self.reply({"error": "Invalid request."}, 400)
@@ -89,8 +92,10 @@ def main():
     parser.add_argument("--port", type=int, default=4174)
     parser.add_argument("--demo", action="store_true", help="Seed a separate bilingual document on first use.")
     parser.add_argument("--test-delay", type=float, help="Use simulated replies after N seconds.")
-    parser.add_argument("--data", type=Path, default=ROOT / "local")
+    parser.add_argument("--project", "--data", dest="data", type=Path, default=ROOT / "local",
+                        help="Folder for the manuscript database and artefact files (default: local/)")
     args = parser.parse_args()
+    args.data = args.data.expanduser().resolve()
     args.data.mkdir(parents=True, exist_ok=True)
     path = args.data / ("demo.sqlite" if args.demo else "manuscript.sqlite")
     with path.with_suffix(".lock").open("a") as lock, ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
@@ -106,7 +111,7 @@ def main():
         server.expiry = time.monotonic() + 600
         server.host = f"127.0.0.1:{server.server_port}"
         server.cookie_name = f"folio_{server.server_port}"
-        print(f"Folio · {server.agent.name} · open once within 10 minutes\nhttp://{server.host}/login?key={server.ticket}", flush=True)
+        print(f"Folio · {server.agent.name} · {args.data} · open once within 10 minutes\nhttp://{server.host}/login?key={server.ticket}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

@@ -135,23 +135,32 @@ main {
 }
 #paper {
   flex: 1;
-  overflow: auto;
-  padding: 0 clamp(22px, 6vw, 120px);
   min-width: 0;
-  scroll-padding-top: 82px;
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
 }
-#tools,
+#document-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+#writing {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 0 clamp(18px, 4cqw, 64px);
+}
 #editor,
 footer {
   max-width: 710px;
   margin: auto;
 }
 #tools {
+  flex: none;
+  padding-inline: 14px;
   height: 72px;
   gap: 3px;
-  position: sticky;
-  top: 0;
-  z-index: 3;
   background: var(--paper);
   border-bottom: 1px solid var(--line);
   color: #54524b;
@@ -493,10 +502,7 @@ del {
 .review .label {
   color: var(--rust);
 }
-@media (max-width: 980px) {
-  #paper {
-    padding: 0 30px;
-  }
+@container (max-width: 720px) {
   .ProseMirror {
     font-size: 18px;
   }
@@ -522,34 +528,6 @@ del {
   header {
     padding: 0 14px;
     gap: 5px;
-  }
-  header button span,
-  #tools button span {
-    display: none;
-  }
-  #paper {
-    padding: 0 18px;
-  }
-  #tools {
-    height: 58px;
-    gap: 1px;
-  }
-  #tools button {
-    padding: 5px;
-  }
-  #tools .divider {
-    margin: 0 2px;
-  }
-  select {
-    font-size: 13px;
-    width: 97px;
-    padding-left: 4px;
-  }
-  #editor {
-    padding-top: 28px;
-  }
-  .ProseMirror h1 {
-    font-size: 2em;
   }
   #save {
     font-size: 12px;
@@ -766,7 +744,7 @@ del {
 }
 #tasks {
   position: sticky;
-  top: 72px;
+  top: 0;
   z-index: 2;
   max-width: 710px;
   margin: 0 auto;
@@ -833,9 +811,6 @@ del {
   resize: vertical;
 }
 @media (max-width: 560px) {
-  #tasks {
-    top: 58px;
-  }
   header button {
     padding: 4px;
   }
@@ -897,4 +872,487 @@ del {
   font-size: 12px;
   text-align: center;
   padding: 5px;
+}
+
+/* Outline and text scroll independently within the manuscript. */
+#outline {
+  flex: 0 0 clamp(154px, 24%, 230px);
+  overflow: auto;
+  border-right: 1px solid var(--line);
+  padding: 34px 10px;
+  font-size: 13px;
+}
+@container (max-width: 660px) {
+  #tools button:not(#outline-toggle) span {
+    display: none;
+  }
+  #tools button {
+    padding: 5px;
+  }
+  #tools .divider {
+    margin: 0 2px;
+  }
+}
+@container (max-width: 560px) {
+  #document-body {
+    flex-direction: column;
+  }
+  #outline {
+    flex: none;
+    max-height: 22dvh;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    padding: 6px 12px;
+  }
+  #tools {
+    height: 58px;
+    padding-inline: 10px;
+    gap: 1px;
+  }
+  #type select {
+    font-size: 13px;
+    width: 97px;
+    padding-left: 4px;
+  }
+  #editor {
+    padding-top: 28px;
+  }
+  .ProseMirror h1 {
+    font-size: 2em;
+  }
+}
+@container (max-width: 440px) {
+  #outline-toggle span {
+    display: none;
+  }
+}
+@container (max-width: 370px) {
+  #tools .divider {
+    display: none;
+  }
+  #tools button {
+    padding-inline: 3px;
+  }
+}
+
+/* Artefact library */
+
+#workspace {
+  flex: 0 0 clamp(314px, 27vw, 430px);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--pale);
+  border-right: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+#outline-toggle[aria-expanded="true"],
+#library-toggle[aria-expanded="true"] {
+  color: var(--rust);
+  background: var(--tint);
+}
+#workspace .panel-top {
+  padding: 16px 16px 10px 20px;
+}
+#source-list,
+#reader {
+  overflow: auto;
+  min-height: 0;
+  padding: 6px 15px 20px;
+}
+#outline button,
+#source-list button {
+  width: 100%;
+  text-align: left;
+  justify-content: flex-start;
+  padding: 9px 10px;
+  overflow-wrap: anywhere;
+}
+#outline button[data-level="h2"] {
+  padding-left: 28px;
+  font-weight: 450;
+  color: var(--sub);
+}
+#outline button[aria-current="location"] {
+  background: var(--tint);
+  box-shadow: inset 3px 0 var(--rust);
+  color: var(--rust);
+}
+.side-empty {
+  margin: 4px 6px;
+  font-size: 14px;
+  color: var(--sub);
+  line-height: 1.6;
+}
+#library {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.library-bar {
+  display: flex;
+  align-items: center;
+  margin: 0 16px 10px;
+  gap: 6px;
+}
+#library select {
+  appearance: auto;
+}
+.library-bar select {
+  flex: 1;
+  min-width: 0;
+}
+#import-files,
+#use-pins {
+  color: var(--rust);
+}
+#annotation-warning,
+#source-error {
+  padding: 6px 14px;
+  color: #8b331b;
+  background: #ffeadc;
+}
+#source-list,
+#reader {
+  flex: 1;
+}
+#project-root {
+  flex: 1;
+  direction: ltr;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font:
+    12px/1.6 ui-monospace,
+    monospace;
+  color: var(--sub);
+}
+#disk-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  background: var(--tint);
+}
+#disk-status button {
+  color: var(--rust);
+  font-size: 13px;
+}
+#source-list details {
+  margin: 3px 0 3px 9px;
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+  white-space: normal;
+}
+#source-list summary {
+  color: var(--ink);
+  font-weight: 650;
+  padding: 7px 4px;
+  font-size: 14px;
+}
+#source-list button {
+  gap: 8px;
+  padding: 7px 6px;
+  font-weight: 450;
+  font-size: 14px;
+}
+#source-list button span {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+#source-list button small {
+  font-size: 12px;
+}
+#source-list:focus-visible {
+  outline: 1px solid var(--rust);
+  outline-offset: -2px;
+}
+#library select {
+  display: block;
+  font:
+    400 14px/1.5 "Lato",
+    system-ui,
+    sans-serif;
+  width: 100%;
+  margin-top: 4px;
+  padding: 7px 9px;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid #dcd9d0;
+  border-radius: 7px;
+}
+#source-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin: 6px 0 12px;
+  color: var(--sub);
+  font-size: 13px;
+}
+#source-heading strong {
+  flex: 1;
+}
+#reader {
+  background: var(--paper);
+  border-block: 1px solid var(--line);
+  padding: 10px 20px 30px;
+}
+#reader a {
+  color: var(--rust);
+}
+#source-body {
+  font: 17px/1.55 var(--serif);
+  white-space: pre-wrap;
+  user-select: text;
+  cursor: text;
+}
+#source-body :is(h1, h2, h3, h4, h5, h6) {
+  line-height: 1.28;
+  margin: 0;
+  font-size: 1.25em;
+}
+#source-body h1 {
+  font-size: 1.6em;
+}
+#source-body p,
+#source-body li {
+  margin: 0;
+}
+#source-body :is(ul, ol) {
+  white-space: normal;
+  margin: 0;
+  padding-left: 22px;
+}
+#source-body pre {
+  font-size: 14px;
+  white-space: pre-wrap;
+}
+#source-body mark {
+  background: #ffe5a7;
+}
+#source-body blockquote,
+.source-evidence blockquote {
+  margin: 8px 0;
+  padding-left: 10px;
+  border-left: 3px solid #d6aa59;
+  white-space: pre-wrap;
+}
+#source-body table {
+  border-collapse: collapse;
+  font:
+    14px/1.4 "Lato",
+    system-ui,
+    sans-serif;
+  white-space: normal;
+  min-width: 100%;
+}
+#source-body :is(th, td) {
+  border: 1px solid #dbd8cc;
+  white-space: pre-wrap;
+  padding: 6px 8px;
+  min-width: 60px;
+  text-align: left;
+  overflow-wrap: normal;
+}
+#source-body th {
+  background: var(--pale);
+}
+#pin-bar,
+#source-comments,
+#source-compose {
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--pale);
+}
+#pin-bar {
+  background: var(--tint);
+}
+#source-compose,
+#source-comments {
+  max-height: 28%;
+  overflow: auto;
+  margin: 0;
+  white-space: normal;
+}
+#pin-details {
+  white-space: normal;
+  margin: 0;
+}
+#pin-count,
+#source-comments summary {
+  font-weight: 600;
+  color: var(--ink);
+  padding: 4px 0;
+}
+#use-pins {
+  padding: 4px 0;
+  min-height: 26px;
+  font-size: 13px;
+}
+#comment-list .file-comment {
+  border-left: 2px solid #d6aa59;
+  padding: 6px 10px;
+  margin: 8px 0;
+  white-space: pre-wrap;
+}
+#comment-list .file-comment blockquote {
+  font: 15px/1.5 var(--serif);
+  color: var(--sub);
+  margin: 4px 0;
+}
+#comment-list button {
+  flex-direction: column;
+  align-items: start;
+  width: 100%;
+  gap: 3px;
+  text-align: left;
+}
+#comment-list span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+#source-body mark[data-comment] {
+  border-bottom: 1px solid #d6aa59;
+  background: #faedce;
+  cursor: pointer;
+}
+#source-body mark[data-comment]:hover {
+  background: #ffe5a7;
+}
+.source-actions {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  gap: 4px;
+}
+.source-actions button {
+  font-size: 13px;
+  padding: 5px 8px;
+}
+.ProseMirror .source-note[data-kind="note"]::before {
+  content: "Source comment";
+}
+.ProseMirror .source-note[data-empty="true"]::after {
+  content: "Write a comment, @now or @todo…";
+  color: var(--sub);
+  pointer-events: none;
+}
+#pinned {
+  max-height: 14dvh;
+  overflow: auto;
+}
+.pin-row {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.pin-row button:first-child {
+  flex: 1;
+  min-width: 0;
+  align-items: start;
+  text-align: left;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px;
+  font-size: 13px;
+}
+.pin-row button:first-child > * {
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pin-row span {
+  font-weight: 400;
+}
+.source-links {
+  display: flex;
+  flex-wrap: wrap;
+  padding: 6px 0;
+  gap: 6px;
+}
+.source-links button {
+  min-height: 22px;
+  font-size: 12px;
+  padding: 3px 8px;
+  color: #584f3c;
+  background: var(--pale);
+  border: 1px solid var(--line);
+  max-width: 100%;
+  text-align: left;
+}
+.context-here button {
+  font-size: 13px;
+  color: var(--rust);
+  padding: 4px 0;
+}
+@media (max-width: 1300px) {
+  #workspace:not([hidden]) ~ #panel {
+    width: 305px;
+  }
+}
+@media (max-width: 1050px) {
+  header {
+    gap: 5px;
+    padding: 0 16px;
+  }
+}
+@media (max-width: 740px) {
+  #workspace {
+    position: fixed;
+    left: 0;
+    top: 66px;
+    bottom: 0;
+    z-index: 6;
+    width: min(410px, 100%);
+    box-shadow: 8px 0 35px #33291114;
+  }
+}
+@media (max-width: 800px) {
+  header button span {
+    display: none;
+  }
+}
+@media (max-width: 540px) {
+  header {
+    gap: 2px;
+    padding: 0 9px;
+  }
+  .brand {
+    font-size: 22px;
+  }
+  .brand svg {
+    width: 25px;
+    height: 25px;
+  }
+  #save {
+    font-size: 11px;
+  }
+  #save svg {
+    display: none;
+  }
+  #workspace {
+    width: 100%;
+  }
+}
+
+.deferred-task {
+  padding: 6px;
+  font-weight: 600;
+}
+#source-heading + small {
+  display: block;
+  margin-bottom: 12px;
+}
+#source-heading {
+  margin-bottom: 3px;
 }

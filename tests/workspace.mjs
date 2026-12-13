@@ -1,0 +1,325 @@
+import { chromium } from "playwright";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+  copyFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+mkdirSync("test-results", { recursive: true });
+const browser = await chromium.launch(
+  existsSync("/usr/bin/google-chrome") ? { channel: "chrome" } : {},
+);
+const page = await browser.newPage({ viewport: { width: 1366, height: 900 } });
+const errors = [];
+page.on("pageerror", (err) => errors.push(err.message));
+page.setDefaultTimeout(5000);
+const project = mkdtempSync(join(tmpdir(), "folio-library-"));
+mkdirSync(join(project, "research"));
+writeFileSync(join(project, "research", "Notes.md"), "# Research\n\nData from disk.");
+const app = spawn(
+  "python3",
+  ["-m", "folio", "--port", "0", "--demo", "--test-delay", "0.35", "--project", project],
+  { stdio: ["ignore", "pipe", "inherit"] },
+);
+const find = (s) => page.locator(s);
+const shot = (name) => page.screenshot({ path: "test-results/" + name + ".png" });
+const state = () => page.evaluate(() => fetch("/state").then((r) => r.json()));
+const click = (s) => find(s).click();
+const saved = () => page.getByText("Saved", { exact: true }).waitFor();
+async function add(name, text) {
+  await find("#source-file").setInputFiles({
+    name,
+    mimeType: "text/plain",
+    buffer: Buffer.from(text),
+  });
+  await page.getByText(name, { exact: true }).filter({ visible: true }).first().waitFor();
+  await find("#reader").waitFor();
+}
+async function writeComment(selector, text) {
+  await click(selector);
+  await find(".source-note").waitFor();
+  await page.waitForFunction(
+    () =>
+      getSelection()?.anchorNode?.parentElement?.closest(".source-note") ||
+      getSelection()?.anchorNode?.classList?.contains("source-note"),
+  );
+  await page.keyboard.insertText(text);
+  await saved();
+}
+async function select(selector, text) {
+  await find(selector).evaluate((b, t) => {
+    const node = b.firstChild;
+    const start = node.data.indexOf(t);
+    const range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, start + t.length);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    b.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+  }, text);
+  await find("#pin-bar").waitFor();
+}
+try {
+  await page.goto(String((await once(app.stdout, "data"))[0]).split("\n")[1]);
+  await saved();
+  await click("#paper #outline-toggle");
+  assert.ok(await find("#paper #outline").isVisible());
+  assert.ok(await find("#workspace").isHidden());
+  assert.deepEqual(await find("#outline button").allTextContents(), [
+    "The first ferry",
+    "Across the water",
+  ]);
+  await click("#outline [data-level=h2]");
+  await page.keyboard.press("End");
+  await page.keyboard.insertText(" at dawn");
+  await saved();
+  assert.equal(
+    await find("#outline [aria-current=location]").textContent(),
+    "Across the water at dawn",
+  );
+  assert.equal(await find("#type select").inputValue(), "h2");
+  await find("#type select").selectOption("p");
+  assert.equal(await find("#outline button").count(), 1);
+  await find("#type select").selectOption("h2");
+  await saved();
+  assert.equal(await find("#outline button").count(), 2);
+  await shot("outline");
+  await click("#library-toggle");
+  await find("#source-list summary").filter({ hasText: "research" }).waitFor();
+  assert.equal(await find("#project-root").textContent(), project);
+  assert.ok(!(await find("#source-list").textContent()).includes("demo.sqlite"));
+  await click('#source-list button[title="research/Notes.md"]');
+  await find("#source-body h1").waitFor();
+  assert.match(await find("#source-body").textContent(), /Data from disk/);
+  writeFileSync(join(project, "research", "Notes.md"), "# New version");
+  await find("#disk-status button").waitFor();
+  await click("#disk-status button");
+  await page.waitForFunction(() =>
+    document.querySelector("#source-body").textContent.includes("New version"),
+  );
+  await click("#browse");
+  await add(
+    "Field notes.md",
+    "# Observations\n\n🍐 The **first ferry** arrives at six.\n\nUnselected details.\n\n<script>alert(1)</script>\n\n[Unsafe](javascript:alert(1))",
+  );
+  assert.equal(await find("#source-body script,#source-body a[href]").count(), 0);
+  assert.match(readFileSync(join(project, "Field notes.md"), "utf8"), /first ferry/);
+  await select("#source-body strong", "first ferry");
+  await click("#pin");
+  await find("#pinned .pin-row").waitFor();
+  await click("#browse");
+  await add("Timetable.csv", 'Route,Time\n"Crossing, east",06:00');
+  await select("#source-body td:last-child", "06:00");
+  await click("#pin");
+  await find("#pinned .pin-row").nth(1).waitFor();
+  const tableId = await find("#sources").inputValue();
+  assert.ok(tableId);
+  await find("#sources").selectOption({ label: "Field notes.md" });
+  await find("#source-body strong").waitFor();
+  await find("#sources").selectOption(tableId);
+  await find("#source-body td").first().waitFor();
+  assert.equal(await find("#type select").inputValue(), "h2");
+  assert.equal(await find("#workspace textarea").count(), 0);
+  await writeComment("#use-pins", "Add a line about the ferry");
+  assert.equal((await state()).runs.length, 0);
+  await click("#outline [data-level=h1]");
+  assert.equal(await find("#type select").inputValue(), "h1");
+  await click("#outline-toggle");
+  assert.ok(await find("#outline").isHidden());
+  assert.ok(await find("#reader").isVisible());
+  await click("#outline-toggle");
+  await click("#outline [data-level=h2]");
+  assert.ok(await find("#reader").isVisible());
+  assert.equal(await find("#sources").inputValue(), tableId);
+  assert.equal(await find("#pinned .pin-row").count(), 2);
+  assert.equal(await find(".source-note").textContent(), "Add a line about the ferry");
+  await shot("sources");
+  for (const width of [1366, 1200, 1051, 960, 768]) {
+    await page.setViewportSize({ width, height: 900 });
+    if (width <= 1050) await find("#panel").waitFor({ state: "hidden" });
+    const reader = await find("#workspace").boundingBox();
+    const outline = await find("#outline").boundingBox();
+    const writing = await find("#writing").boundingBox();
+    assert.ok(reader.x + reader.width <= outline.x + 1, "Overlapping panels at " + width);
+    assert.ok(
+      outline.x + outline.width <= writing.x + 1 || outline.y + outline.height <= writing.y + 1,
+    );
+    assert.ok(await find("#tools").evaluate((el) => el.scrollWidth <= el.clientWidth));
+  }
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await click(".source-preview");
+  await find("#inspector .source-evidence").waitFor();
+  const preview = await find("#inspector .model-input").textContent();
+  const input = JSON.parse(preview);
+  assert.deepEqual(
+    input.sources.map((p) => p.text),
+    ["first ferry", "06:00"],
+  );
+  assert.ok(!preview.includes("Unselected details"));
+  assert.equal(input.afterBlock, 4);
+  await page.keyboard.press("Escape");
+  await click(".source-send");
+  await find(".review").waitFor();
+  assert.equal(await find(".insert-clock").count(), 0);
+  assert.equal((await state()).runs.at(-1).modelContext.input[0].text, preview);
+  await page.getByRole("button", { name: "Accept", exact: true }).click();
+  await saved();
+  const prior = await state();
+  assert.equal(prior.doc[6].text, "first ferry");
+  await find(".source-links button").first().click();
+  await find("#source-body strong mark").first().waitFor();
+  assert.equal(await find("#source-body mark").first().textContent(), "first ferry");
+  await writeComment("#use-pins", "Check the timetable later");
+  await click(".source-send");
+  await find("#todos").waitFor();
+  assert.equal((await state()).runs.at(-1).status, "queued");
+  await page.reload();
+  await saved();
+  await click("#library-toggle");
+  await click("#pin-count");
+  await find("#pinned .pin-row").nth(1).waitFor();
+  await find("#pinned .pin-row").first().getByRole("button", { name: /Unpin/ }).click();
+  await page.waitForFunction(() => document.querySelectorAll(".pin-row").length === 1);
+  await find(".note-actions").getByText("Run", { exact: true }).click();
+  await find(".inline-answer").waitFor();
+  const rerun = (await state()).runs.at(-1);
+  assert.equal(rerun.context.sources.length, 2);
+  assert.equal(rerun.status, "answered");
+  assert.match(await find(".inline-answer").textContent(), /simulated discussion/);
+  const filesBeforeChat = await find("#sources option").allTextContents();
+  assert.ok(!filesBeforeChat.includes("Check the timetable later"));
+  if (await find("#panel").isHidden()) await click("#assistant");
+  await click("#discuss");
+  await find("#prompt").fill("Which detail stands out?");
+  await click("#send");
+  await find("#log .reply").last().waitFor();
+  assert.match(await find("#log .reply").last().textContent(), /Test reply/);
+  await click("#refresh-files");
+  assert.deepEqual(await find("#sources option").allTextContents(), filesBeforeChat);
+  assert.equal(await find("#source-list button").count(), 3);
+  assert.equal(await page.getByText("Open in artefacts", { exact: true }).count(), 0);
+  assert.ok(!(await find("#source-list").textContent()).includes("Which detail stands out?"));
+  await shot("library");
+  await click("#close");
+  await click('#source-list button[title="research/Notes.md"]');
+  await find("#source-body h1").waitFor();
+  await select("#source-body h1", "New version");
+  await writeComment("#source-todo", "Check this again");
+  await page.keyboard.press("Enter");
+  await find("#todos").waitFor();
+  const todo = (await state()).runs.at(-1);
+  assert.equal(todo.status, "queued");
+  assert.equal(todo.shortcut, "todo");
+  const referencePath = await find("#sources").inputValue();
+  const annotated = readFileSync(join(project, referencePath), "utf8");
+  assert.match(annotated, /"status": "queued"/);
+  assert.match(annotated, /@todo Check this again/);
+  assert.match(
+    readFileSync(join(project, "Timetable.csv.folio.md"), "utf8"),
+    /"status": "accepted"/,
+  );
+  assert.ok(!readFileSync(join(project, "Timetable.csv"), "utf8").includes("folio:v1"));
+  copyFileSync(join(project, referencePath), join(project, "Copied.md"));
+  await click("#browse");
+  await find("#source-list button").filter({ hasText: "Copied.md" }).click();
+  await find("#source-body mark").waitFor();
+  assert.ok(!(await find("#source-body").textContent()).includes("folio:v1"));
+  await click("#source-body mark");
+  await find(".file-comment").waitFor();
+  assert.match(await find(".file-comment").textContent(), /@todo Check this again/);
+  assert.equal((await state()).runs.at(-1).id, todo.id);
+  await shot("portable-comment");
+  assert.deepEqual(
+    todo.sources.map((p) => p.text),
+    ["New version"],
+  );
+  await click("#browse");
+  await find("#source-list").evaluate((el) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", "https://example.com/notes\nAn excerpt from the website.");
+    el.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData: data }));
+  });
+  await find("#reader").waitFor();
+  assert.equal(await find("#source-heading a").getAttribute("href"), "https://example.com/notes");
+  assert.equal(await find("#source-body").textContent(), "An excerpt from the website.");
+  await select("#source-body", "excerpt");
+  await shot("source-actions");
+  await writeComment("#comment", "Review accuracy");
+  assert.equal((await state()).runs.at(-1).id, todo.id);
+  await page.reload();
+  await saved();
+  await click("#library-toggle");
+  await find("#source-list button").filter({ hasText: "example.com" }).click();
+  await click("#source-comments summary");
+  await click("#comment-list button");
+  assert.equal(await find(".source-note").textContent(), "Review accuracy");
+  await shot("source-comment");
+  await find(".source-note + .note-tools").getByText("Remove").click();
+  await find("#source-comments").waitFor({ state: "hidden" });
+  await select("#source-body", "website");
+  await writeComment("#source-now", "How reliable is this?");
+  await page.keyboard.press("Enter");
+  await find(".inline-answer").last().waitFor();
+  await page.waitForFunction(() => document.querySelectorAll(".inline-answer").length === 2);
+  const immediate = (await state()).runs.at(-1);
+  assert.equal(immediate.shortcut, "now");
+  assert.equal(immediate.status, "answered");
+  assert.equal(immediate.manual, true);
+  assert.deepEqual(
+    immediate.context.sources.map((p) => p.text),
+    ["website"],
+  );
+  assert.ok(!immediate.modelContext.input[0].text.includes("Review accuracy"));
+  await select("#source-body", "An");
+  await writeComment("#source-now", "Make a timetable file");
+  await page.keyboard.press("Enter");
+  await click("#browse");
+  await find("#source-list button").filter({ hasText: "Times.csv" }).click();
+  await find("#source-body td").first().waitFor();
+  assert.equal(await find("#source-body td").last().textContent(), "06:00");
+  assert.match(readFileSync(join(project, "Times.csv"), "utf8"), /East,06:00/);
+  await find(".inline-answer button").filter({ hasText: "Times.csv" }).waitFor();
+  assert.match(
+    await find(".inline-answer")
+      .filter({ has: find("button").filter({ hasText: "Times.csv" }) })
+      .textContent(),
+    /Saved the timetable in Times\.csv/,
+  );
+  await shot("agent-file");
+  await click("#browse");
+  await find(".inline-answer button").filter({ hasText: "Times.csv" }).click();
+  await find("#source-body td").first().waitFor();
+  assert.equal(await find("#sources option").filter({ hasText: "Times.csv" }).count(), 1);
+  await page.setViewportSize({ width: 390, height: 780 });
+  await click("#workspace-close");
+  if (await find("#panel").isVisible()) await click("#close");
+  await click("#outline-toggle");
+  await click("#outline [data-level=h1]");
+  assert.equal(await find("#workspace").isVisible(), false);
+  await shot("outline-mobile");
+  assert.ok(await find("#tools").evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await click("#library-toggle");
+  await shot("sources-mobile");
+  await click("#workspace-close");
+  assert.ok(await find("#outline").isVisible());
+  assert.equal(await find("#outline-toggle").getAttribute("aria-expanded"), "true");
+  assert.equal(await page.evaluate(() => document.body.scrollWidth), 390);
+  assert.deepEqual(errors, []);
+  console.log(
+    "PASS outline, Markdown, CSV, pin selection, preview, manual approval, source return, deferred tasks, restart, chat and project file separation, mobile",
+  );
+} catch (e) {
+  console.log(await find("body").innerText(), errors);
+  await shot("source-failure");
+  throw e;
+} finally {
+  app.kill();
+  await browser.close();
+}

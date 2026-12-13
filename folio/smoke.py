@@ -83,13 +83,72 @@ def navigation():
         assert store.state()["doc"] == doc
 
 
+def sources(case="both"):
+    """Exercise both source decisions without accessing the writer's library."""
+    for expected, prompt in [
+        ("insert", "Add one brief sentence here giving the time of the first ferry from the timetable."),
+        ("todo", "Later, after the winter timetable arrives, compare these times and update the draft."),
+    ]:
+        if case not in ("both", expected):
+            continue
+        with TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "smoke.sqlite", True)
+            source = store.artefacts(dict(op="add", kind="text", title="Timetable",
+                                          raw="First ferry 06:15. Additional private material."))["source"]
+            pin = store.artefacts(dict(op="pin", source=source["id"], start=0, end=18,
+                                       text="First ferry 06:15."))["pins"][0]
+            doc = store.state()["doc"]
+            doc.append(dict(id="cmd", kind="note", text=prompt))
+            agent = Agent(store)
+            run = store.change(dict(op="start", rev=1, doc=doc, mode="command",
+                                    prompt=prompt, shortcut="source", pins=[pin["id"]],
+                                    commandId="cmd"), agent.name)["run"]
+            assert "Additional private material" not in str(run["modelContext"])
+            assert "todo" in run["modelContext"]["outputSchema"]["properties"]["operation"]["enum"]
+            agent.start(run)
+            while run["status"] == "working":
+                time.sleep(.25)
+                run = store.state()["runs"][0]
+            print(run.get("operation"), run.get("proposal") or run.get("deferred", {}).get("text")
+                  or run.get("answer") or run.get("error"))
+            assert run.get("operation") == expected and run["manual"]
+            assert run["status"] == ("queued" if expected == "todo" else "ready")
+            assert store.state()["doc"] == doc
+
+
+def project_output():
+    with TemporaryDirectory() as folder:
+        store = Store(Path(folder) / "smoke.sqlite")
+        agent = Agent(store)
+        prompt = ("In the project, create a CSV file called notes/Times.csv with the header "
+                  "Route,Time and a single row East,06:00. Answer with its path.")
+        run = store.change(dict(op="start", rev=1, doc=store.state()["doc"], mode="discuss",
+                                prompt=prompt), agent.name)["run"]
+        agent.start(run)
+        while run["status"] == "working":
+            time.sleep(.25)
+            run = store.state()["runs"][0]
+        if run["status"] != "answered":
+            raise SystemExit(run.get("error", run["status"]))
+        assert run.get("files") and run["files"][0]["path"] == "notes/Times.csv", run["answer"]
+        source = store.artefacts(dict(op="read", path="notes/Times.csv"))["source"]
+        assert source["rows"] == [["Route", "Time"], ["East", "06:00"]]
+        print("Live Codex project output created and reopened.")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--command", action="store_true")
     parser.add_argument("--examples", action="store_true")
     parser.add_argument("--navigate", action="store_true")
+    parser.add_argument("--sources", nargs="?", const="both", choices=("both", "insert", "todo"))
+    parser.add_argument("--output", action="store_true")
     args = parser.parse_args()
-    if args.navigate:
+    if args.output:
+        project_output()
+    elif args.sources:
+        sources(args.sources)
+    elif args.navigate:
         navigation()
     elif args.examples:
         examples()

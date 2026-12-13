@@ -5,11 +5,13 @@
   "scripts": {
     "build": "tsc --noEmit && esbuild web/main.ts --bundle --outfile=dist/app.js",
     "start": "npm run build && python3 -m folio",
-    "test": "npm run build && python3 -m unittest discover -s tests && node tests/browser.mjs",
+    "test": "npm run build && python3 -m unittest discover -s tests && node tests/workspace.mjs && node tests/browser.mjs",
     "demo": "npm run build && python3 -m folio --demo --test-delay 5"
   },
   "dependencies": {
     "diff": "^9.0.0",
+    "dompurify": "^3.5.1",
+    "marked": "^18.4.0",
     "prosemirror-commands": "^1.7.2",
     "prosemirror-history": "^1.5.3",
     "prosemirror-keymap": "^1.2.3",
