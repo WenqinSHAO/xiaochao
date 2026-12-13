@@ -1,10 +1,11 @@
-"""Ephemeral project threads with a create-only artefact tool."""
+"""One ephemeral Codex turn per request, with scoped Folio tools."""
 import json
 import queue
 import threading
 import time
 
-from .context import MAX_LOOKUPS, NAVIGATION, model_input
+from .context import compact, model_input
+from .tools import readers
 from .library import LibraryError
 from .rpc import CodexRPC, Problem
 from .store import Invalid
@@ -60,10 +61,19 @@ WRITE_ARTEFACT = {
 }
 
 
+IDLE_SECONDS = 300
+TURN_SECONDS = 1800
+# Observe notification names only. Never retain reasoning or incomplete model output.
+PROGRESS = {"item/started", "item/completed", "item/agentMessage/delta", "item/plan/delta",
+            "item/reasoning/summaryTextDelta", "item/reasoning/summaryPartAdded",
+            "item/reasoning/textDelta", "item/mcpToolCall/progress"}
+
+
 def live_reply(run, stop, record, store):
     events = queue.Queue()
     cwd = str(store.root)
     files = run["mode"] != "revise"
+    tools = readers(run) + ([WRITE_ARTEFACT] if files else [])
     rpc = CodexRPC(["codex", "app-server", "--stdio"], cwd, events.put)
     try:
         rpc.request("initialize", {"capabilities": {"experimentalApi": True},
@@ -76,7 +86,7 @@ def live_reply(run, stop, record, store):
         thread = rpc.request("thread/start", {
             "cwd": cwd, "sandbox": "read-only", "approvalPolicy": "on-request", "ephemeral": True,
             "environments": [], "config": {"project_doc_max_bytes": 0},
-            "dynamicTools": [WRITE_ARTEFACT] if files else [],
+            "dynamicTools": tools,
             "developerInstructions": context["developerInstructions"]})
         tid = thread["thread"]["id"]
         record({"thread": tid, "model": thread.get("model")})
@@ -88,28 +98,46 @@ def live_reply(run, stop, record, store):
             "outputSchema": context["outputSchema"]})
         turn_id = turn["turn"]["id"]
         record({"turn": turn_id})
-        deadline = time.monotonic() + 180
+        started = last_activity = time.monotonic()
         final = ""
         while True:
-            if stop.is_set() or time.monotonic() > deadline:
-                rpc.request("turn/interrupt", {"threadId": tid, "turnId": turn_id}, timeout=5)
-                raise Invalid("Codex timed out.")
+            now = time.monotonic()
+            if stop.is_set() or now - started >= TURN_SECONDS or now - last_activity >= IDLE_SECONDS:
+                try:
+                    rpc.request("turn/interrupt", {"threadId": tid, "turnId": turn_id}, timeout=5)
+                except (Problem, OSError):
+                    pass  # Closing the subprocess also stops the turn.
+                if stop.is_set():
+                    return
+                if now - started >= TURN_SECONDS:
+                    raise Invalid("Codex reached the 30-minute turn limit. Try a smaller request.")
+                raise Invalid("No Codex activity for 5 minutes. Your writing is saved. Check the context and retry.")
             try:
                 msg = events.get(timeout=.2)
             except queue.Empty:
                 continue
             method, p = msg.get("method"), msg.get("params", {})
             if "id" in msg:
-                if (files and method == "item/tool/call" and p.get("tool") == "write_artefact"
+                if (method == "item/tool/call" and p.get("tool") in {t["name"] for t in tools}
                         and p.get("threadId") == tid and p.get("turnId") == turn_id and not stop.is_set()):
                     args = p.get("arguments")
                     try:
-                        if not isinstance(args, dict) or set(args) != {"path", "text"}:
+                        if p["tool"] != "write_artefact":
+                            result = store.read_tool(run["id"], p["tool"], args)
+                            ok, message = True, compact(result)
+                        elif not isinstance(args, dict) or set(args) != {"path", "text"}:
                             raise Invalid("Supply path and text.")
-                        path = store.write_output(run["id"], args["path"], args["text"])
-                        ok, message = True, "Created " + path
+                        else:
+                            path = store.write_output(run["id"], args["path"], args["text"])
+                            ok, message = True, "Created " + path
                     except (LibraryError, Invalid) as e:
                         ok, message = False, str(e)
+                        # Keep diagnostics inspectable without recording a failed file's contents.
+                        fields = ("path", "query", "number", "source", "start", "offset")
+                        operands = {k: v for k, v in args.items() if k in fields and
+                                    (type(v) is int or isinstance(v, str) and len(v) <= 500)} if isinstance(args, dict) else {}
+                        record({"toolFailure": {"tool": p["tool"], "arguments": operands, "error": message}})
+                    last_activity = time.monotonic()
                     rpc.respond(msg["id"], {"success": ok, "contentItems": [{"type": "inputText", "text": message}]})
                     continue
                 rpc.respond(msg["id"], error={"code": -32601, "message": "Unsupported in Folio"})
@@ -118,9 +146,20 @@ def live_reply(run, stop, record, store):
                 raise Invalid("Codex disconnected. Your writing is saved locally.")
             if p.get("threadId") != tid:
                 continue
+            if p.get("turnId") == turn_id and method in PROGRESS:
+                last_activity = time.monotonic()
+                # A message can be an interim update followed by more tool calls.
+                if method == "item/started" and p["item"]["type"] == "agentMessage" and p["item"].get("phase") == "final_answer":
+                    record({"activity": "final"})
             if method == "item/completed" and p.get("turnId") == turn_id:
-                if p["item"]["type"] == "agentMessage":
-                    final = p["item"]["text"]
+                item = p["item"]
+                if item["type"] == "agentMessage":
+                    if item.get("phase") == "commentary":
+                        record({"activity": "commentary", "commentary": item["text"][:600]})
+                    elif item.get("phase") != "partial_answer":
+                        final = item["text"]
+                elif item["type"] == "webSearch":
+                    record({"webSearch": {"query": item.get("query"), "action": item.get("action")}})
             if method == "turn/completed" and p["turn"]["id"] == turn_id:
                 if p["turn"]["status"] != "completed":
                     raise Invalid("Codex could not finish. Check your connection and account.")
@@ -159,15 +198,6 @@ class Agent:
                 def record(meta):
                     self.store.update(key, metadata=meta)
                 result = live_reply(run, stop, record, self.store)
-                for _ in range(MAX_LOOKUPS):
-                    if not isinstance(result, dict) or result.get("operation") not in NAVIGATION:
-                        break
-                    if stop.is_set():
-                        return
-                    run = self.store.read_passage(key, result)
-                    if not run or stop.is_set():
-                        return
-                    result = live_reply(run, stop, record, self.store)
             if not stop.is_set():
                 if not isinstance(result, dict):
                     raise Invalid("No structured reply from Codex.")
@@ -176,7 +206,11 @@ class Agent:
             self.store.update(key, error=str(exc))
         except FileNotFoundError:
             self.store.update(key, error="Codex CLI is missing. Install it and run codex login.")
-        except (Problem, OSError, ValueError, KeyError, TypeError):
+        except Problem as exc:
+            message = ("Codex App Server did not acknowledge a request within 30 seconds."
+                       if str(exc) == "runtime_timeout" else "Codex App Server failed. Check the CLI and your sign-in.")
+            self.store.update(key, error=message)
+        except (OSError, ValueError, KeyError, TypeError):
             self.store.update(key, error="No valid reply from Codex. Check the CLI and your sign-in.")
         finally:
             with self.lock:

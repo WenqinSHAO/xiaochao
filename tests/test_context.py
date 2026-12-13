@@ -84,7 +84,7 @@ class ContextTest(unittest.TestCase):
 
     def test_large_paragraph_keeps_nearest_text_and_stays_read_only(self):
         from folio.store import prepare_request
-        from folio.context import navigate
+        from folio.context import passage, manuscript
         doc = [dict(id="a",kind="p",text="X"*12001+"above"),
                dict(id="cmd",kind="note",text="@now Help"),
                dict(id="b",kind="p",text="below"+"Y"*13000)]
@@ -94,11 +94,11 @@ class ContextTest(unittest.TestCase):
         self.assertTrue(ctx["blocks"][0]["text"].endswith("above"))
         self.assertTrue(ctx["blocks"][1]["text"].startswith("below"))
         self.assertNotIn("replace",r["modelContext"]["outputSchema"]["properties"]["operation"]["enum"])
-        read = navigate(doc,ctx,dict(operation="read",target="2",text="500"))
-        self.assertEqual(read["blocks"][1]["offset"],500)
+        read = passage(manuscript(doc), 2, 500)
+        self.assertEqual(read["blocks"][0]["offset"],500)
 
     def test_outline_pagination_and_lookup_limit(self):
-        from folio.context import navigate, command_context
+        from folio.context import find_blocks, command_context, manuscript
         doc = [dict(id=str(n),kind="h2",text="Heading "+str(n)+"x"*200) for n in range(240)]
         cmd = dict(id="cmd",kind="note",text="@now Help")
         doc.insert(125,cmd)
@@ -106,9 +106,9 @@ class ContextTest(unittest.TestCase):
         self.assertEqual(ctx["afterBlock"],125)
         self.assertEqual(ctx["sectionPath"],[125])
         self.assertLessEqual(len(ctx["outline"]),16)
-        page = navigate(doc, ctx, dict(operation="outline",target="",text=""))
-        self.assertEqual(page["navigation"][0]["next"],21)
-        page = navigate(doc, page, dict(operation="outline",target="21",text=""))
-        self.assertEqual(page["navigation"][1]["results"][0]["n"],21)
+        page = find_blocks(manuscript(doc), 1)
+        self.assertEqual(page["next"], 21)
+        page = find_blocks(manuscript(doc), page["next"])
+        self.assertEqual(page["results"][0]["n"], 21)
         with self.assertRaises(ValueError):
-            navigate(doc, page, dict(operation="read",target="40",text=""))
+            find_blocks(manuscript(doc), 241)

@@ -311,6 +311,65 @@ try {
   assert.ok(await find("#outline").isVisible());
   assert.equal(await find("#outline-toggle").getAttribute("aria-expanded"), "true");
   assert.equal(await page.evaluate(() => document.body.scrollWidth), 390);
+  await page.setViewportSize({ width: 1366, height: 900 });
+  const first = await state();
+  await click("#projects");
+  await find("#project-list button").first().waitFor();
+  await shot("projects");
+  for (const format of ["md", "html"]) {
+    const event = page.waitForEvent("download");
+    await click("#export-" + format);
+    const download = await event;
+    assert.ok(download.suggestedFilename().endsWith("." + format));
+    const text = readFileSync(await download.path(), "utf8");
+    assert.ok(text.includes(first.doc.find((b) => b.kind === "h1").text));
+    for (const b of first.doc.filter((b) => b.kind === "note" && b.text))
+      assert.ok(!text.includes(b.text));
+    assert.ok(!text.includes(first.project.root));
+  }
+  await find("#project-name").fill("Second book");
+  await Promise.all([page.waitForNavigation(), click("#create-project button")]);
+  await saved();
+  assert.equal((await state()).project.name, "Second book");
+  await click(".ProseMirror");
+  await page.keyboard.insertText("A new beginning <script>alert(1)</script>");
+  await click("#projects");
+  await Promise.all([page.waitForNavigation(), find("#project-list button").first().click()]);
+  await saved();
+  assert.deepEqual((await state()).doc, first.doc);
+  await click("#projects");
+  await Promise.all([
+    page.waitForNavigation(),
+    find("#project-list button").filter({ hasText: "Second book" }).click(),
+  ]);
+  await saved();
+  assert.match((await state()).doc[0].text, /A new beginning/);
+  await click("#projects");
+  const download = page.waitForEvent("download");
+  await click("#export-html");
+  const output = readFileSync(await (await download).path(), "utf8");
+  assert.ok(output.includes("&lt;script&gt;") && !output.includes("<script>"));
+  console.log("PASS create, save before switching, resume and clean manuscript exports");
+  await page.keyboard.press("Escape");
+  await click(".ProseMirror");
+  await page.keyboard.press("Control+End");
+  await page.keyboard.press("Enter");
+  await page.keyboard.insertText("@now Add a translation.");
+  await page.keyboard.press("Enter");
+  await find(".insert-clock").waitFor();
+  await find(".ProseMirror > p").first().click();
+  await page.keyboard.press("End");
+  await page.keyboard.insertText(" Correction.");
+  await find(".insert-clock").waitFor({ state: "detached" });
+  await find(".review")
+    .getByText(/Supporting text changed/)
+    .waitFor();
+  await saved();
+  assert.equal((await state()).runs.at(-1).manual, true);
+  await page.getByRole("button", { name: "Reject", exact: true }).click();
+  await saved();
+  assert.match((await state()).doc[0].text, /Correction/);
+  console.log("PASS changed source disarms the countdown without losing typing");
   assert.deepEqual(errors, []);
   console.log(
     "PASS outline, Markdown, CSV, pin selection, preview, manual approval, source return, deferred tasks, restart, chat and project file separation, mobile",

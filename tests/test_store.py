@@ -269,25 +269,30 @@ class Integrity(unittest.TestCase):
         number = "40"
         self.assertNotIn("PRIVATE", json.dumps(r["modelContext"]))
         self.assertNotIn("Long passage", json.dumps(r["modelContext"]))
-        search = dict(operation="search", target="", text="long passage")
-        read = dict(operation="read", target=number, text="")
         with self.assertRaises(Invalid):
-            self.store.read_passage(self.run_id, dict(read, target="999"))
+            self.store.read_tool(self.run_id, "read_passage", dict(number=999, offset=0))
         self.doc[40]["text"] = "Human edit during lookup"
         self.change("save")
-        reply = dict(operation="replace", target=number, text="short")
-        with self.assertRaises(Invalid):
-            self.store.update(self.run_id, result=reply)
-        with patch("folio.agent.live_reply", side_effect=[search, read, reply]) as rpc:
+        reply = dict(operation="replace", target=number, text="short", evidence=[40])
+        def turn(run, stop, record, store):
+            result = store.read_tool(run["id"], "search_manuscript", dict(query="long passage", start=1))
+            self.assertEqual(result["results"][0]["n"], 40)
+            with self.assertRaises(Invalid):
+                store.update(run["id"], result=reply)
+            result = store.read_tool(run["id"], "read_passage", dict(number=40, offset=0))
+            self.assertIn("Long passage", str(result))
+            return reply
+        with patch("folio.agent.live_reply", side_effect=turn) as rpc:
             Agent(self.store)._work(r, Event())
-            self.assertEqual(rpc.call_count, 3)
-            expanded = rpc.call_args.args[0]
-        self.assertEqual(expanded["context"]["navigation"][0]["results"][0]["n"], 40)
-        self.assertNotIn("read", expanded["modelContext"]["outputSchema"]["properties"]["operation"]["enum"])
-        self.assertNotIn("PRIVATE", json.dumps(expanded["modelContext"]))
-        self.assertNotIn("Human edit", json.dumps(expanded["modelContext"]))
-        self.assertEqual(expanded["lookups"][0]["modelContext"], r["modelContext"])
-        self.assertEqual(self.store.state()["runs"][-1]["status"], "conflict")
+            self.assertEqual(rpc.call_count, 1)
+        saved = self.store.state()["runs"][-1]
+        self.assertEqual(saved["modelContext"], r["modelContext"])
+        self.assertNotIn("read", saved["modelContext"]["outputSchema"]["properties"]["operation"]["enum"])
+        self.assertNotIn("PRIVATE", str(saved["reads"]))
+        self.assertNotIn("Human edit", str(saved["reads"]))
+        self.assertEqual(saved["status"], "conflict")
+        self.assertEqual(saved["evidence"], [40])
+        self.assertEqual(saved["requestMode"], "command")
 
     def test_todo_and_note_insertions_require_review(self):
         self.command("todo")
@@ -333,9 +338,51 @@ class Integrity(unittest.TestCase):
         self.doc.extend(dict(id="p"+str(i),kind="p",text="passage "*30) for i in range(150))
         self.doc[21]["text"] = "One distant passage"
         self.command()
-        expanded = self.store.read_passage(self.run_id,dict(operation="search",target="",text="distant"))
-        self.assertEqual(expanded["context"]["navigation"][0]["results"][0]["n"],22)
+        expanded = self.store.read_tool(self.run_id,"search_manuscript",dict(start=1,query="distant"))
+        self.assertEqual(expanded["results"][0]["n"],22)
         with self.assertRaises(Invalid):
             self.store.update(self.run_id,result=dict(operation="replace",target="22",text="new"))
         self.change("cancel")
-        self.assertIsNone(self.store.read_passage(self.run_id,dict(operation="read",target="22",text="")))
+        with self.assertRaises(Invalid):
+            self.store.read_tool(self.run_id,"read_passage",dict(number=22,offset=0))
+
+    def stale_support(self, changed, before):
+        self.command()
+
+        def edit():
+            self.doc[changed]["text"] = "later"
+            self.change("save")
+
+        if before:
+            edit()
+        self.store.update(self.run_id, result=dict(operation="insert", target="here", text="new", evidence=[1]))
+        if not before:
+            edit()
+        self.assertTrue(self.store.state()["runs"][-1]["staleEvidence"])
+        with self.assertRaises(Invalid):
+            self.change("accept", text="new", automatic=True)
+        self.change("accept", text="new")
+        self.assertEqual(self.store.state()["doc"][changed]["text"], "later")
+
+    def test_previous_paragraph_changed_before_reply(self):
+        self.stale_support(changed=1, before=True)
+
+    def test_cited_paragraph_changed_after_reply(self):
+        self.stale_support(changed=0, before=False)
+
+    def test_legacy_task_keeps_frozen_excerpts(self):
+        from folio.store import put
+        r = self.command("todo")
+        r.pop("requestMode")
+        r["context"] = dict(blocks=[dict(self.doc[0], number=1)], here="cmd", afterBlock=2,
+                            index=[dict(number=2, kind="p", preview="same")])
+        with self.store.transaction() as db:
+            put(db, r)
+        self.doc[1]["text"] = "Human edit"
+        launched = self.change("run-task")["run"]
+        self.assertEqual(launched["context"]["coverage"], "partial")
+        self.assertEqual(launched["requestMode"], "command")
+        found = self.store.read_tool(r["id"], "read_passage", dict(number=2, offset=0))
+        self.assertEqual(found["blocks"][1]["text"], "same")
+        self.store.update(self.run_id, result=dict(operation="replace", target="2", text="new"))
+        self.assertEqual(self.store.state()["runs"][-1]["status"], "conflict")

@@ -9,13 +9,19 @@
   </head>
   <body>
     <header>
-      <div class="brand">
+      <button
+        class="brand"
+        id="projects"
+        aria-label="Writing projects"
+        aria-haspopup="dialog"
+        title="Writing projects"
+      >
         <svg viewBox="0 0 32 32" width="32" height="32" fill="currentColor" aria-hidden="true">
           <path
             d="M3 5q8-1 12 4v20q-6-4-12-3zM17 9q5-5 12-4v5q-7 0-12 5zM17 17q5-5 12-5v5q-7 0-12 5zM17 24q5-5 12-5v7q-6-1-12 3z"
           /></svg
-        >Folio
-      </div>
+        >Folio<span id="active-project"></span><i data-icon="down"></i>
+      </button>
       <button
         id="library-toggle"
         aria-label="Artefacts"
@@ -70,6 +76,12 @@
               Import files
             </button>
           </div>
+          <label
+            class="read-scope"
+            title="Applies to new manuscript and Assistant requests in this tab"
+          >
+            <input id="explore" type="checkbox" /> Let Codex search project files
+          </label>
           <div id="annotation-warning" role="status" hidden></div>
           <div id="source-error" role="alert" hidden></div>
           <div id="source-list" tabindex="0" aria-label="Browse artefacts"></div>
@@ -174,6 +186,16 @@
               <button id="discuss"><i data-icon="chat"></i>Discuss</button
               ><button id="rewrite"><i data-icon="pen"></i>Revise</button>
             </div>
+            <div class="read-scope">
+              <label title="Allow manuscript reads and include recent document discussions"
+                ><input id="document-access" type="checkbox" checked /> Draft &amp; recent
+                chat</label
+              >
+              <label
+                title="Allow project file search for new Assistant and inline requests in this tab"
+                ><input id="project-access" type="checkbox" /> Project files</label
+              >
+            </div>
             <div id="attachment">
               <button
                 id="context"
@@ -216,6 +238,42 @@
         <section id="timeline" aria-label="Revision history" hidden></section>
       </aside>
     </main>
+    <dialog id="project-picker" aria-labelledby="project-title">
+      <div class="panel-top">
+        <h2 id="project-title">Writing projects</h2>
+        <div class="grow"></div>
+        <form method="dialog">
+          <button aria-label="Close projects"><i data-icon="close"></i></button>
+        </form>
+      </div>
+      <section>
+        <h3>Current project</h3>
+        <div id="active-folder"></div>
+        <div class="actions">
+          <button id="export-md">Export Markdown</button>
+          <button id="export-html">Export HTML</button>
+        </div>
+        <small
+          >Only the manuscript is exported. Notes, conversations and supporting files stay in
+          Folio.</small
+        >
+        <h3>Continue writing</h3>
+        <div id="project-list"></div>
+        <h3>New project</h3>
+        <form id="create-project" class="actions">
+          <input
+            required
+            id="project-name"
+            aria-label="Project name"
+            maxlength="80"
+            placeholder="Project name"
+          />
+          <button class="primary">Create</button>
+        </form>
+        <small id="projects-folder"></small>
+        <p id="project-error" role="alert"></p>
+      </section>
+    </dialog>
     <dialog id="inspector" aria-labelledby="inspector-title">
       <div class="panel-top">
         <h2 id="inspector-title">Context preview</h2>

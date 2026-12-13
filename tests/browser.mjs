@@ -2,7 +2,7 @@ import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -158,12 +158,17 @@ try {
     const preDiscuss = (await state()).rev;
     const discussion = await previewContext();
     assert.equal(JSON.parse(discussion.input[0].text).paragraph, (await state()).doc[3].text);
+    assert.equal(JSON.parse(discussion.input[0].text).outline[0].preview, "The first ferry");
     await click("#send");
     await find(".reply").last().waitFor();
     assert.equal((await state()).rev, preDiscuss);
     assert.equal((await state()).runs.at(-1).status, "answered");
     const manuscript = (await state()).doc;
     await find("#prompt").fill("How do I structure an essay?");
+    assert.equal(
+      JSON.parse((await previewContext()).input[0].text).exchange.at(-1).instruction,
+      "What can you hear?",
+    );
     await click("#context");
     await click("#remove-context");
     assert.equal(await find("#excerpt").isVisible(), false);
@@ -593,6 +598,40 @@ try {
     console.log(
       "PASS long draft context shows gaps and the command between its original neighbors",
     );
+    writeFileSync(join(folder, "travl_notes.md"), "A crossing.");
+    await middle.click();
+    await press("End");
+    await press("Enter");
+    await type("@now Look in travel_notes.md");
+    await press("Enter");
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await page.route("**/state", async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      const active = json.runs.at(-1);
+      if (active.status === "working") {
+        active.responding = true;
+        active.activity = "web";
+        active.webSearches = [{ query: "crossing times" }];
+        active.toolFailures = Array(3).fill({
+          tool: "read_artefact",
+          error: "Read limit reached. Finish using the available evidence.",
+        });
+      }
+      await route.fulfill({ response, json });
+    });
+    await page.getByRole("button", { name: "Retry @now", exact: true }).last().click();
+    await find("#elapsed").waitFor();
+    await find(".run-progress").getByText("Searched the web for “crossing times”").waitFor();
+    assert.equal(await find(".run-warning").count(), 1);
+    assert.doesNotMatch(await find(".run-progress").innerText(), /Responding|tool errors/);
+    await shot("agent-progress");
+    await page.unroute("**/state");
+    await find("#elapsed").waitFor({ state: "detached" });
+    const retry = (await state()).runs.at(-1);
+    assert.equal(retry.status, "answered");
+    assert.equal(retry.context.fileMatch.suggestion, "travl_notes.md");
+    console.log("PASS inline retry with a scoped filename suggestion");
   }
   assert.deepEqual(errors, []);
 } catch (err) {

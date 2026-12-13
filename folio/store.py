@@ -7,8 +7,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from . import annotations, library, project
-from .context import command_context, model_context, navigate
+from . import annotations, library, project, tools
+from .context import command_context, find_blocks, manuscript, model_context
 
 KINDS = {"p", "h1", "h2", "bullet", "number", "note"}
 ACTIVE = {"working", "ready", "conflict"}
@@ -60,13 +60,13 @@ def command_sources(db, data):
         return library.excerpts(db, data["pins"])
 
 
-def prepare_request(data, doc, parent=None, sources=None):
+def prepare_request(data, doc, parent=None, sources=None, db=None, root=None):
     mode, target = data["mode"], data.get("target")
     require(mode in ("discuss", "revise", "command"), "Unknown mode.")
     prompt = data["prompt"].strip()
     require(len(prompt) <= 12000, "Enter a shorter instruction.")
     base = block(doc, target)
-    run = dict(mode=mode, target=target, base=base, prompt=prompt)
+    run = dict(mode=mode, requestMode=mode, target=target, base=base, prompt=prompt)
     if mode == "command":
         command = block(doc, data.get("commandId"))
         require(target is None and command and command["kind"] == "note", "Choose a command line.")
@@ -94,22 +94,51 @@ def prepare_request(data, doc, parent=None, sources=None):
         if target is not None or mode == "revise":
             require(base and base["kind"] != "note", "Choose a manuscript block.")
         run["context"] = {"paragraph": base["text"]} if base else {}
+        if data.get("document") is True:
+            run["document"] = True
+            blocks = manuscript(doc)
+            scope = run["context"]
+            scope["totalBlocks"] = len(blocks)
+            scope["outline"] = find_blocks(blocks, 1)["results"]
+            if base:
+                scope["focusedBlock"] = next((b["number"] for b in blocks if b["id"] == target), None)
+            if db is not None:
+                pairs = [dict(instruction=r["prompt"][:1000], answer=r["answer"][:3000])
+                         for r in runs(db) if r.get("document") and r["status"] == "answered"
+                         and r["mode"] == "discuss" and not r.get("commandId")]
+                if pairs:
+                    scope["exchange"] = pairs[-3:]
+    if data.get("projectAccess") is True:
+        run["projectAccess"] = True
+    if mode == "command" or run.get("projectAccess") or run.get("document") or any(
+            ext in prompt.lower() for ext in project.KINDS):
+        run["fileAccess"] = True
+        if root:
+            hint = project.path_hint(root, prompt)
+            if hint:
+                run["context"]["fileMatch"] = hint
     if data.get("shortcut"):
         run["shortcut"] = data["shortcut"]
     if sources:
         run["manual"] = True
         run["sources"] = sources
         run["context"]["sources"] = [{k: p[k] for k in ("title", "text", "note")} for p in sources]
+        if db is not None:
+            for i, pin in enumerate(sources):
+                kind, body = db.execute("SELECT kind,body FROM artefacts WHERE id=?", (pin["source"],)).fetchone()
+                if kind in ("csv", "tsv"):
+                    run["context"]["sources"][i]["header"] = body[:512].split("\n", 1)[0]
     run["modelContext"] = model_context(run)
     return run
 
 
-def preview(data):
-    # Only the attached working block is needed. Never persist an unsent draft.
-    doc = [] if data["passage"] is None else [data["passage"]]
+def preview(data, db=None, root=None):
+    # Use the same draft and history as submission, without persisting an unsent request.
+    require(data["mode"] in ("discuss", "revise"), "Unknown mode.")
+    doc = data["doc"] if data.get("document") else ([] if data["passage"] is None else [data["passage"]])
     if doc:
         validate(doc)
-    return prepare_request(data, doc)["modelContext"]
+    return prepare_request(data, doc, db=db, root=root)["modelContext"]
 
 
 def event(run, status):
@@ -135,6 +164,30 @@ def runs(db):
 def head(db):
     rev, data = db.execute("SELECT id,doc FROM revisions ORDER BY id DESC LIMIT 1").fetchone()
     return rev, json.loads(data)
+
+
+def original(db, run):
+    return json.loads(db.execute("SELECT doc FROM revisions WHERE id=?", (run["baseRev"],)).fetchone()[0])
+
+
+def preceding(doc, anchor):
+    previous = None
+    for b in doc:
+        if b["id"] == anchor:
+            return previous
+        if b["kind"] != "note" and b["text"].strip():
+            previous = b
+
+
+def check_support(run, doc):
+    if "support" not in run or run.get("manual"):
+        return False
+    previous = preceding(doc, run["commandId"])
+    if ((previous and previous["id"]) != run["preceding"] or
+            any(block(doc, b["id"]) != b for b in run["support"])):
+        run.update(manual=True, staleEvidence=True)
+        return True
+    return False
 
 
 def revision(db, doc, actor, action, run=None):
@@ -190,7 +243,7 @@ class Store:
             if data["op"] == "preview":
                 validate(data["doc"])
                 data = dict(data, mode="command", shortcut=data.get("shortcut", "source"))
-                return prepare_request(data, data["doc"], sources=command_sources(db, data))["modelContext"]
+                return prepare_request(data, data["doc"], sources=command_sources(db, data), db=db, root=self.root)["modelContext"]
             return library.library(db, self.root, data)
 
     def state(self, history=False):
@@ -228,6 +281,8 @@ class Store:
                 require(action in ("Edited", "Undo", "Redo"), "Invalid action.")
                 rev = revision(db, incoming, "You", action)
                 doc = incoming
+            if current and check_support(current, doc):
+                put(db, current)
             if current and current["mode"] == "revise" and (
                 block(doc, current["target"]) != current["base"] or data.get("touched") == current["id"]
             ):
@@ -253,7 +308,7 @@ class Store:
                 if parent:
                     require(data["mode"] == "command" and op == "start", "Invalid follow-up.")
                 sources = command_sources(db, data) if data["mode"] == "command" else None
-                r = prepare_request(data, doc, parent, sources)
+                r = prepare_request(data, doc, parent, sources, db, self.root)
                 require(r["prompt"], "Enter an instruction.")
                 r.update(id=uid(), baseRev=rev, events=[], adapter=adapter, appVersion="0.1")
                 if op == "queue" or shortcut in ("note", "source"):
@@ -267,9 +322,20 @@ class Store:
                 if op == "run-task":
                     require(not current, "Finish the open request first.")
                     # Preserve the exact excerpt and request prepared when the task was written.
+                    r.setdefault("requestMode", r["mode"])
                     r.update(adapter=adapter, dispatchRev=rev, manual=True)
+                    r.pop("activity", None)
                     if r.get("deferred"):
                         r["context"]["todo"] = r["deferred"]["text"]
+                    if r["mode"] == "command":
+                        scope = r["context"]
+                        if "totalBlocks" not in scope:
+                            # Preserve old excerpts and their numbers, including a detached task.
+                            scope.pop("titleId", None)
+                            scope.pop("index", None)
+                            count = len(manuscript(original(db, r))) if scope["blocks"] else 0
+                            scope.update(totalBlocks=count, sectionPath=[],
+                                         coverage="partial" if count > len(scope["blocks"]) else "whole")
                         r["modelContext"] = model_context(r)
                     event(r, "working")
                 else:
@@ -317,42 +383,25 @@ class Store:
             put(db, r)
             return dict(rev=rev, run=r)
 
-    def read_passage(self, key, result):
+    def read_tool(self, key, name, args):
+        """Keep the original input immutable. Record what each in-turn tool actually returned."""
         with self.transaction() as db:
-            r = get_run(db, key)
-            if r["status"] != "working":
-                return None
-            require(r["mode"] == "command" and isinstance(result, dict)
-                    and set(result) == {"operation", "target", "text"}, "Invalid passage request.")
-            doc = json.loads(db.execute("SELECT doc FROM revisions WHERE id=?",
-                                        (r["baseRev"],)).fetchone()[0])
-            scope = r["context"]
-            previous = dict(request=result, modelContext=r["modelContext"])
-            # An already queued v4 task may request a preview using the old read:N form.
-            if "totalBlocks" not in scope:
-                number = next((b["number"] for b in scope.get("index", [])
-                               if result["target"] == f"read:{b['number']}"), None)
-                require(number and result["operation"] == "read" and result["text"] == "",
-                        "Invalid passage request.")
-                scope = command_context(doc, block(doc, r["commandId"]), r["prompt"])
-                if scope["coverage"] == "partial":
-                    scope = navigate(doc, scope, dict(operation="read", target=str(number), text=""))
-            else:
-                try:
-                    scope = navigate(doc, scope, result)
-                except ValueError:
-                    raise Invalid("Invalid passage request.") from None
-            r.setdefault("lookups", []).append(previous)
-            for field in ("thread", "turn", "model"):
-                if field in r:
-                    previous[field] = r.pop(field)
-            r["context"] = scope
-            r["modelContext"] = model_context(r)
-            put(db, r)
-            return r
+            run = get_run(db, key)
+            require(run["status"] == "working", "Request is closed.")
+            reads = run.setdefault("reads", [])
+            try:
+                result = tools.read(run, name, args, original(db, run), db, self.root)
+            except ValueError:
+                raise Invalid("Invalid read request. Check the tool parameters and available scope.") from None
+            reads.append(dict(tool=name, arguments=args, result=result))
+            run["activity"] = "read"
+            if name in ("search_project", "read_artefact", "search_artefact", "read_source"):
+                run["manual"] = True
+            put(db, run)
+            return result
 
     def _resolve_command(self, db, run, result):
-        require(isinstance(result, dict) and set(result) == {"operation", "target", "text"},
+        require(isinstance(result, dict) and set(result).difference({"evidence"}) == {"operation", "target", "text"},
                 "Invalid command reply.")
         op, target = result["operation"], result["target"]
         run["operation"] = op
@@ -360,7 +409,8 @@ class Store:
             require(run.get("shortcut") == "source" and not run.get("deferred")
                     and target == "" and line(result["text"]) and 0 < len(result["text"].strip()) <= 1000,
                     "Invalid deferred task.")
-            run["deferred"] = dict(text=result["text"], modelContext=run["modelContext"])
+            run["deferred"] = dict(text=result["text"], modelContext=run["modelContext"],
+                                   reads=run.pop("reads", []))
             for field in ("thread", "turn", "model"):
                 if field in run:
                     run["deferred"][field] = run.pop(field)
@@ -371,27 +421,52 @@ class Store:
             run["mode"] = "discuss"
             return {"answer": result["text"]}
         scope = run["context"]
+        snapshot = original(db, run)
+        supplied = list(scope["blocks"])
+        by_number = {b["number"]: b for b in manuscript(snapshot)}
+        evidence = result.get("evidence", [])
+        available = {b.get("number") for b in supplied} | {h["n"] for h in scope.get("outline", [])}
+        for read in run.get("reads", []):
+            if read["tool"] == "read_passage":
+                for item in read["result"]["blocks"]:
+                    available.add(item["n"])
+                    if not item.get("partial"):
+                        supplied.append(by_number[item["n"]])
+            if read["tool"] in ("search_manuscript", "manuscript_outline"):
+                available.update(item["n"] for item in read["result"]["results"])
+        require(isinstance(evidence, list) and all(type(n) is int and n in available for n in evidence),
+                "Unknown evidence reference.")
+        run["evidence"] = evidence
         if "totalBlocks" in scope:
             # Resolve references against the saved excerpt, never the current order.
-            mapping = {str(b["number"]): b["id"] for b in scope["blocks"] if "offset" not in b}
+            mapping = {str(b["number"]): b["id"] for b in supplied if "offset" not in b}
             require(isinstance(target, str) and (target in mapping or target == "here"),
                     "The proposed edit is outside the supplied text.")
             target = run["commandId"] if target == "here" else mapping[target]
             result = dict(result, target=target)
-        supplied = block(scope["blocks"], target)
-        require((op == "replace" and supplied) or
-                (op == "insert" and (supplied or target == run["commandId"])),
+        seen = block(supplied, target)
+        require((op == "replace" and seen) or
+                (op == "insert" and (seen or target == run["commandId"])),
                 "The proposed edit is outside the supplied text.")
         # Bind the chosen ID to the original snapshot, even after a queued task
         # has waited through intervening edits. Never rebase by matching text.
-        original = db.execute("SELECT doc FROM revisions WHERE id=?", (run["baseRev"],)).fetchone()
-        base = block(json.loads(original[0]), target)
+        base = block(snapshot, target)
         run.update(mode="revise", target=target, base=base)
         if op == "insert":
             run["insertId"] = uid()
+            if target == run["commandId"] and not run.get("manual"):
+                previous = preceding(snapshot, target)
+                run["preceding"] = previous["id"] if previous else None
+                supporting = set(evidence)
+                supporting.update(step["arguments"]["number"] for step in run.get("reads", [])
+                                  if step["tool"] == "read_passage")
+                run["support"] = [block(snapshot, by_number[n]["id"]) for n in sorted(supporting)]
+                if previous and previous not in run["support"]:
+                    run["support"].append(previous)
+                check_support(run, head(db)[1])
         if block(head(db)[1], target) != base:
             run["overlap"] = True
-        return result
+        return dict(operation=op, target=target, text=result["text"])
 
     def write_output(self, key, path, text):
         """Only explicit file tool calls can create an agent output."""
@@ -408,6 +483,7 @@ class Store:
             file = dict(path=source["path"], title=Path(source["path"]).name, kind=source["kind"],
                         source=source["id"])
             run.setdefault("files", []).append(file)
+            run["activity"] = "file"
             put(db, run)
             return file["path"]
 
@@ -417,7 +493,14 @@ class Store:
             if r["status"] != "working":
                 return
             if metadata:
-                r.update({k: v for k, v in metadata.items() if k in ("thread", "turn", "model")})
+                r.update({k: v for k, v in metadata.items() if k in ("thread", "turn", "model", "activity", "commentary")})
+                if "webSearch" in metadata:
+                    r.setdefault("webSearches", []).append(metadata["webSearch"])
+                    r["activity"] = "web"
+                    r["manual"] = True
+                if "toolFailure" in metadata:
+                    r.setdefault("toolFailures", []).append(metadata["toolFailure"])
+                    r["activity"] = "blocked"
             if error:
                 event(r, "failed")
                 r["error"] = error
@@ -440,5 +523,6 @@ class Store:
                             and line(result["text"]) and result["text"].strip()
                             and result["text"] != r["base"]["text"], "Invalid or unchanged proposal.")
                     r["proposal"] = result["text"]
+                    r["operation"] = result["operation"]
                     event(r, "conflict" if r.get("overlap") else "ready")
             put(db, r)

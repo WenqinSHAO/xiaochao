@@ -77,7 +77,7 @@ def navigation():
         while r["status"] == "working":
             time.sleep(.25)
             r = store.state()["runs"][0]
-        print([step["request"] for step in r.get("lookups", [])])
+        print([(step["tool"], step["arguments"]) for step in r.get("reads", [])])
         print(r.get("target"), r.get("proposal") or r.get("answer") or r.get("error"))
         assert r.get("target") == "p40" and r["status"] == "ready" and r["operation"] == "replace"
         assert store.state()["doc"] == doc

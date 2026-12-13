@@ -1,5 +1,5 @@
 import argparse
-import fcntl
+from contextlib import closing
 import json
 import secrets
 import time
@@ -9,8 +9,8 @@ from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
 from .library import LibraryError
-from .store import Invalid, Store, dump, preview
-from .agent import Agent
+from .store import Invalid, dump, preview
+from .projects import Projects
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = {"/": ("web/index.html", "text/html"), "/style.css": ("web/style.css", "text/css"),
@@ -45,7 +45,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({}, 403)
         if self.path.startswith("/login?"):
             ticket = parse_qs(urlsplit(self.path).query).get("key", [""])[0]
-            with s.agent.lock:
+            with s.projects.lock:
                 if not s.ticket or time.monotonic() > s.expiry or ticket != s.ticket:
                     return self.reply(b"Link expired. Restart Folio to get a new link.", 403, "text/plain")
                 s.ticket = None
@@ -57,12 +57,17 @@ class Handler(BaseHTTPRequestHandler):
             path, mime = ASSETS[self.path]
             return self.reply(s.assets[self.path], mime=mime)
         if self.path in ("/state", "/history"):
-            return self.reply(dict(s.store.state(self.path == "/history"), adapter=s.agent.name, commandVersion=4))
+            with s.projects.lock:
+                if self.headers.get("X-Folio-Project", s.projects.token) != s.projects.token:
+                    return self.reply({"error": "Project changed. Reload this tab."}, 409)
+                state = dict(s.projects.store.state(self.path == "/history"), adapter=s.projects.agent.name,
+                             project=s.projects.info(), commandVersion=4)
+            return self.reply(state)
         return self.reply({}, 404)
 
     def do_POST(self):
         s = self.server
-        if (self.path not in ("/change", "/preview", "/library") or self.headers.get("Host") != s.host
+        if (self.path not in ("/change", "/preview", "/library", "/projects") or self.headers.get("Host") != s.host
                 or self.headers.get("Origin") != "http://" + s.host or not self.authenticated()
                 or self.headers.get_content_type() != "application/json"):
             return self.reply({"error": "Session expired. Open a new login link."}, 403)
@@ -71,20 +76,37 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < n <= 8_000_000:
                 raise Invalid("Request exceeds 8 MB.")
             data = json.loads(self.rfile.read(n))
-            if self.path == "/library":
-                return self.reply(s.store.artefacts(data))
-            if self.path == "/preview":
-                return self.reply(preview(data))
-            result = s.store.change(data, s.agent.name)
-            if data["op"] in ("start", "run-task"):
-                s.agent.start(result["run"])
-            if data["op"] == "cancel":
-                s.agent.stop(data["id"])
+            with s.projects.lock:
+                s.projects.check(self.headers.get("X-Folio-Project"))
+                result = self.post(s.projects, data)
+        except OSError:
+            return self.reply({"error": "Could not access the project folder."}, 409)
         except (Invalid, LibraryError) as exc:
             return self.reply({"error": str(exc)}, 409)
         except (ValueError, KeyError, TypeError, AttributeError):
             return self.reply({"error": "Invalid request."}, 400)
         self.reply(result)
+
+    def post(self, projects, data):
+        store, agent = projects.store, projects.agent
+        if self.path == "/projects":
+            if data["op"] == "list":
+                return projects.list()
+            if data["op"] not in ("create", "open"):
+                raise Invalid("Unknown project operation.")
+            projects.open(data["name"], data["op"] == "create")
+            return projects.info()
+        if self.path == "/library":
+            return store.artefacts(data)
+        if self.path == "/preview":
+            with store.transaction() as db:
+                return preview(data, db, store.root)
+        result = store.change(data, agent.name)
+        if data["op"] in ("start", "run-task"):
+            agent.start(result["run"])
+        if data["op"] == "cancel":
+            agent.stop(data["id"])
+        return result
 
 
 def main():
@@ -97,21 +119,19 @@ def main():
     args = parser.parse_args()
     args.data = args.data.expanduser().resolve()
     args.data.mkdir(parents=True, exist_ok=True)
-    path = args.data / ("demo.sqlite" if args.demo else "manuscript.sqlite")
-    with path.with_suffix(".lock").open("a") as lock, ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise SystemExit("Folio is already running on this document.")
+    try:
+        projects = Projects(args.data, args.demo, args.test_delay)
+    except Invalid as exc:
+        raise SystemExit(str(exc))
+    with closing(projects), ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
+        server.projects = projects
         # Keep the JS bundle paired with the Python process that started it.
         server.assets = {url: (ROOT / source).read_bytes() for url, (source, _) in ASSETS.items()}
-        server.store = Store(path, args.demo)
-        server.agent = Agent(server.store, args.test_delay)
         server.ticket, server.secret = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         server.expiry = time.monotonic() + 600
         server.host = f"127.0.0.1:{server.server_port}"
         server.cookie_name = f"folio_{server.server_port}"
-        print(f"Folio · {server.agent.name} · {args.data} · open once within 10 minutes\nhttp://{server.host}/login?key={server.ticket}", flush=True)
+        print(f"Folio · {projects.agent.name} · {args.data} · open once within 10 minutes\nhttp://{server.host}/login?key={server.ticket}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

@@ -5,6 +5,69 @@ export type ModelContext = {
   input: { type: "text"; text: string }[];
   outputSchema: { properties: { operation?: { enum: string[] } } };
 };
+export type Read = {
+  tool: string;
+  arguments: Record<string, unknown>;
+  result: Record<string, unknown>;
+};
+export type Failure = { tool: string; arguments?: Record<string, unknown>; error: string };
+export type WebAction = {
+  query?: string;
+  action?: {
+    type: string;
+    query?: string;
+    queries?: string[];
+    url?: string;
+    pattern?: string;
+  } | null;
+};
+
+export function describeRead(step: Pick<Read, "tool" | "arguments">) {
+  const { path, query, source, start, number } = step.arguments;
+  switch (step.tool) {
+    case "manuscript_outline":
+      return "Checked the outline from block " + start;
+    case "search_manuscript":
+      return "Searched the draft for “" + query + "”";
+    case "read_passage":
+      return "Read the passage around block " + number;
+    case "read_source":
+      return "Read around excerpt " + source;
+    case "list_project":
+      return "Listed project files";
+    case "search_project":
+      return "Searched project files for “" + query + "”";
+    case "read_artefact":
+      return "Read part of " + path;
+    case "search_artefact":
+      return "Searched " + path + " for “" + query + "”";
+    default:
+      return step.tool;
+  }
+}
+export function describeWeb(search: WebAction) {
+  const action = search.action;
+  if (action?.url) {
+    let source = action.url;
+    try {
+      source = new URL(source).hostname;
+    } catch {
+      /* Keep the returned label. */
+    }
+    if (action.type === "findInPage" && action.pattern)
+      return "Looked for “" + action.pattern + "” on " + source;
+    return "Opened a page on " + source;
+  }
+  const query = action?.query || action?.queries?.[0] || search.query;
+  return query ? "Searched the web for “" + query + "”" : "Checked a web source";
+}
+export function describeFailure(failure: Failure) {
+  if (/^(Read limit|Reading budget) reached/.test(failure.error))
+    return "Folio reached its local reading limit and skipped further reads.";
+  if (failure.error.startsWith("Invalid read request"))
+    return "Folio couldn’t supply the requested passage or file.";
+  return failure.error;
+}
 export type Lookup = {
   modelContext: ModelContext;
   request: { operation: string; target: string; text: string };
@@ -29,7 +92,7 @@ type Snapshot = {
   headingCount?: number;
   exchange?: { instruction: string; answer: string }[];
   request?: string;
-  sources?: { title: string; text: string; note: string }[];
+  sources?: { title: string; text: string; note: string; header?: string }[];
   todo?: string;
   navigation?: {
     operation: string;
@@ -104,6 +167,7 @@ function manuscript(body: HTMLElement, input: Snapshot) {
     input.sources.forEach((p, i) => {
       const row = el("div");
       row.append(el("strong", i + 1 + " · " + p.title), el("blockquote", p.text));
+      if (p.header) row.append(el("small", "Table header · " + p.header));
       if (p.note) row.append(el("p", "Note · " + p.note));
       sources.append(row);
     });
@@ -229,6 +293,10 @@ export async function inspectContext(
   revision?: number,
   lookup?: { number: number; modelContext: ModelContext },
   lookups: Lookup[] = [],
+  reads: Read[] = [],
+  evidence: number[] = [],
+  failures: Failure[] = [],
+  searches: WebAction[] = [],
 ) {
   const body = el("div", "Preparing preview…");
   $("#context-body").replaceChildren(body);
@@ -268,9 +336,11 @@ export async function inspectContext(
           ? "Insert · new paragraph"
           : mode === "revise"
             ? "Revise · one block"
-            : Object.hasOwn(input, "paragraph")
-              ? "Discuss · passage attached"
-              : "Discuss · question only";
+            : input.totalBlocks !== undefined
+              ? "Discuss · manuscript access"
+              : Object.hasOwn(input, "paragraph")
+                ? "Discuss · passage attached"
+                : "Discuss · question only";
       body.append(el("div", scope, "label"));
       const schema = el("details");
       schema.append(
@@ -285,6 +355,39 @@ export async function inspectContext(
         schema,
       );
     }
+    if (failures.length) {
+      const row = el("details");
+      row.append(el("summary", "Unsuccessful requests · " + failures.length));
+      for (const failure of failures)
+        row.append(el("p", describeFailure(failure)), el("pre", JSON.stringify(failure, null, 2)));
+      body.append(row);
+    }
+    if (input.fileMatch)
+      body.append(
+        el("p", "Suggested file · " + input.fileMatch.missing + " → " + input.fileMatch.suggestion),
+      );
+    if (searches.length) {
+      const row = el("details");
+      row.append(el("summary", "Codex web activity · " + searches.length));
+      for (const search of searches)
+        row.append(el("p", describeWeb(search)), el("pre", JSON.stringify(search, null, 2)));
+      body.append(row);
+    }
+    if (reads.length) body.append(el("h3", "Additional reads · " + reads.length));
+    for (const step of reads) {
+      const row = el("details");
+      const summary = describeRead(step);
+      row.append(
+        el("summary", summary),
+        el("pre", JSON.stringify({ tool: step.tool, arguments: step.arguments }, null, 2)),
+        el("pre", JSON.stringify(step.result, null, 2)),
+      );
+      if (step.result.changedSinceRead)
+        row.prepend(el("strong", "Source changed since an earlier read"));
+      body.append(row);
+    }
+    if (evidence.length)
+      body.append(el("p", "Manuscript blocks cited by Codex · " + evidence.join(", ")));
     if (adapter === "Test adapter")
       body.append(el("p", "Test adapter · Simulated request. No model call."));
     body.append(

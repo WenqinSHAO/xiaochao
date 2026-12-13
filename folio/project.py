@@ -1,4 +1,5 @@
 """Filesystem project. Only open regular text files below the selected directory."""
+from difflib import get_close_matches
 import hashlib
 import os
 import re
@@ -16,6 +17,7 @@ def check(ok, message):
         raise LibraryError(message)
 
 
+PROJECTS = "Folio Projects"
 KINDS = {".md": "markdown", ".markdown": "markdown", ".txt": "text",
          ".csv": "csv", ".tsv": "tsv", ".json": "text", ".yaml": "text",
          ".yml": "text", ".log": "text", ".rst": "text"}
@@ -24,7 +26,7 @@ DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
 def component(name):
-    return (name and not name.startswith(".") and name != "node_modules"
+    return (name and not name.startswith(".") and name not in ("node_modules", PROJECTS)
             and not re.search(r'[\\/\x00-\x1f]', name))
 
 
@@ -48,7 +50,7 @@ def scan(root):
     for folder, dirs, names, fd in os.fwalk(root, follow_symlinks=False):
         dirs[:] = [d for d in dirs if component(d)]
         for name in names:
-            if not component(name) or not kind(name) or name.endswith(".folio.md"):
+            if not component(name) or not kind(name) or name.casefold().endswith(".folio.md"):
                 continue
             try:
                 info = os.stat(name, dir_fd=fd, follow_symlinks=False)
@@ -58,6 +60,24 @@ def scan(root):
                 relative = (Path(folder) / name).relative_to(root).as_posix()
                 files.append(dict(path=relative, title=name, kind=kind(name), version=version(info)))
     return sorted(files, key=lambda f: f["path"].casefold())
+
+
+def path_hint(root, instruction):
+    """Offer at most one close filename in the same folder. Leave source selection to Codex."""
+    candidates = [s for s in re.findall(r"[\w/-]+(?:\.[\w-]+)+", instruction)
+                  if kind(s) and len(s) <= 256]
+    if candidates:
+        paths = {f["path"] for f in scan(root)}
+        for path in candidates[:8]:
+            if path in paths:
+                continue
+            folder, _, name = path.rpartition("/")
+            siblings = [p.rpartition("/")[2] for p in paths
+                        if p.rpartition("/")[0] == folder and kind(p) == kind(path)]
+            matches = get_close_matches(name, siblings, n=2, cutoff=.9)
+            if len(matches) == 1:
+                return dict(missing=path, suggestion=folder + "/" + matches[0] if folder else matches[0])
+    return {}
 
 
 @contextmanager
@@ -110,7 +130,7 @@ def read(root, relative):
 
 
 def write(root, relative, text):
-    check(not relative.endswith(".folio.md"), "This filename is reserved for annotations.")
+    check(not relative.casefold().endswith(".folio.md"), "This filename is reserved for annotations.")
     check(isinstance(text, str) and text.strip() and len(text) <= 500000 and "\x00" not in text,
           "Use nonempty text up to 500,000 characters.")
     with parent(root, relative, create=True) as (fd, name):

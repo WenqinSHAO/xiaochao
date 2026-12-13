@@ -1,0 +1,152 @@
+"""Bounded read-only tools. The store supplies the saved revision and authorizes each call."""
+import re
+
+from . import project
+from .context import find_blocks, manuscript, passage
+
+
+def tool(name, description, **params):
+    return dict(type="function", name=name, description=description,
+                inputSchema=dict(type="object", additionalProperties=False, required=list(params),
+                                 properties={k: {"type": v} for k, v in params.items()}))
+
+
+MANUSCRIPT = [
+    tool("manuscript_outline", "Page headings from a one-based block number. Start at 1.", start="integer"),
+    tool("search_manuscript", "Find literal text from block start (1 for the beginning). Read hits before editing.",
+         query="string", start="integer"),
+    tool("read_passage", "Read a numbered manuscript block and neighbors. Use offset 0 for a full block, "
+         "nextOffset for continuation. Partial excerpts are read-only.", number="integer", offset="integer"),
+]
+
+
+PROJECT = [
+    tool("list_project", "List visible project files, start at 0.", start="integer"),
+    tool("search_project", "Find literal text in project files. Start at file 0, follow next for more.",
+         query="string", start="integer"),
+]
+FILE = tool("read_artefact", "Read a project-relative text file. Offset 0 starts at the beginning.",
+            path="string", offset="integer")
+FIND = tool("search_artefact", "Search within one permitted file for literal text. "
+            "Use offset 0 to start, then read_artefact around result offsets.",
+            path="string", query="string", offset="integer")
+SOURCE = tool("read_source", "Read around a saved excerpt by one-based source number. "
+              "Use offset -1 around the selection, or a zero-based character offset.",
+              source="integer", offset="integer")
+
+
+def readers(run):
+    specs = []
+    if run.get("document") or run["context"].get("coverage") == "partial":
+        specs.extend(MANUSCRIPT)
+    if run.get("sources"):
+        specs.append(SOURCE)
+    if run.get("projectAccess"):
+        specs.extend(PROJECT)
+    if run.get("fileAccess"):
+        specs.extend((FILE, FIND))
+    return specs
+
+
+def excerpt(text, offset):
+    if offset > len(text):
+        raise ValueError
+    page = dict(offset=offset, text=text[offset:offset+4000], length=len(text))
+    if offset + 4000 < len(text):
+        page["nextOffset"] = offset + 4000
+    return page
+
+
+def file_info(run, path, digest, text):
+    item = dict(path=path, digest=digest)
+    if project.kind(path) in ("csv", "tsv"):
+        item["header"] = text[:512].split("\n", 1)[0]
+    for step in run.get("reads", []):
+        result = step["result"]
+        for old in result.get("results", [result]):
+            if old.get("path") == path and old.get("digest") and old["digest"] != digest:
+                item["changedSinceRead"] = True
+    return item
+
+
+def project_read(run, name, args, root):
+    if name in ("read_artefact", "search_artefact"):
+        path = args["path"]
+        named = re.search(r"(?<![\w./-])" + re.escape(path) + r"(?![\w/-]|\.\w)", run["prompt"])
+        hint = run["context"].get("fileMatch", {})
+        allowed = (run.get("projectAccess") or named or path == hint.get("suggestion")
+                   or any(path == f["path"] for f in run.get("files", [])))
+        if path.casefold().endswith(".folio.md") or not allowed:
+            raise ValueError
+        try:
+            text, digest, _, _ = project.read(root, path)
+        except project.LibraryError:
+            raise project.LibraryError("Cannot read that file. Check its exact relative path and spelling with the writer.") from None
+        info = file_info(run, path, digest, text)
+        if name == "search_artefact":
+            info["matches"] = []
+            for match in re.compile(re.escape(args["query"]), re.I).finditer(text, args["offset"]):
+                if len(info["matches"]) >= 12:
+                    info["nextOffset"] = match.start()
+                    break
+                offset = max(0, match.start()-80)
+                info["matches"].append(dict(offset=offset, preview=text[offset:match.end()+100]))
+            return info
+        return dict(info, **excerpt(text, args["offset"]))
+    files = project.scan(root)
+    start = args["start"]
+    if name == "list_project":
+        page = dict(paths=[item["path"] for item in files[start:start+30]])
+        if start + 30 < len(files):
+            page["next"] = start + 30
+        return page
+    page = dict(results=[])
+    pattern = re.compile(re.escape(args["query"]), re.I)
+    size = 0
+    for i, item in enumerate(files[start:], start):
+        if i-start >= 40 or size >= 2_000_000 or len(page["results"]) >= 8:
+            page["next"] = i
+            break
+        path = item["path"]
+        try:
+            text, digest, _, _ = project.read(root, path)
+        except project.LibraryError:
+            page["skipped"] = page.get("skipped", 0) + 1
+            continue
+        size += len(text)
+        match = pattern.search(text)
+        if match:
+            start_at = max(0, match.start()-64)
+            page["results"].append(dict(file_info(run, path, digest, text),
+                                        offset=start_at, preview=text[start_at:start_at+240]))
+    return page
+
+
+def read(run, name, args, doc, db, root):
+    spec = next((t for t in readers(run) if t["name"] == name), None)
+    if not spec or not isinstance(args, dict):
+        raise ValueError
+    params = spec["inputSchema"]["properties"]
+    if args.keys() != params.keys():
+        raise ValueError
+    for key, value in args.items():
+        if params[key]["type"] == "integer":
+            if type(value) is not int or value < (-1 if name == "read_source" and key == "offset" else 0):
+                raise ValueError
+        elif not isinstance(value, str) or not value.strip() or len(value) > (500 if key == "path" else 120):
+            raise ValueError
+    if name == "read_source":
+        if not 1 <= args["source"] <= len(run["sources"]):
+            raise ValueError
+        pin = run["sources"][args["source"]-1]
+        body, path, digest = db.execute(
+            "SELECT a.body,f.path,f.digest FROM artefacts a JOIN file_versions f ON a.id=f.id WHERE a.id=?",
+            (pin["source"],)).fetchone()
+        offset = args["offset"] if args["offset"] >= 0 else max(0, pin["start"]-1000)
+        return dict(path=path, digest=digest, selection=[pin["start"], pin["end"]], **excerpt(body, offset))
+    if name in ("read_artefact", "search_artefact", "list_project", "search_project"):
+        return project_read(run, name, args, root)
+    blocks = manuscript(doc)
+    if name == "read_passage":
+        return passage(blocks, **args)
+    return find_blocks(blocks, **args)

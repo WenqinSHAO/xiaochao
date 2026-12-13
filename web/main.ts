@@ -1,9 +1,20 @@
+import { projects, Project } from "./projects";
 import { workspace, Pin, Attachment } from "./workspace";
 import { Node } from "prosemirror-model";
 import { Decoration } from "prosemirror-view";
 import { diffWordsWithSpace } from "diff";
 import { editor, Block, Shortcut, parseShortcut } from "./editor";
-import { inspectContext, ModelContext, Lookup } from "./context";
+import {
+  inspectContext,
+  ModelContext,
+  Lookup,
+  Read,
+  Failure,
+  WebAction,
+  describeRead,
+  describeWeb,
+  describeFailure,
+} from "./context";
 import { $, el, button, details, icon } from "./ui";
 
 type Mode = "discuss" | "revise";
@@ -18,18 +29,27 @@ type Run = (RevisionTarget | Discussion) & {
   modelContext?: ModelContext;
   shortcut?: Shortcut["kind"] | "note" | "source";
   sources?: Pin[];
-  deferred?: { text: string; modelContext: ModelContext };
+  deferred?: { text: string; modelContext: ModelContext; reads?: Read[] };
   manual?: boolean;
   commandId?: string;
   parentId?: string;
   lookup?: { number: number; modelContext: ModelContext };
   lookups?: Lookup[];
+  reads?: Read[];
+  evidence?: number[];
+  support?: Block[];
+  staleEvidence?: boolean;
+  preceding?: string | null;
   insertId?: string;
   automatic?: boolean;
   proposal?: string;
   answer?: string;
   files?: { path?: string }[];
   error?: string;
+  activity?: "read" | "web" | "blocked" | "final" | "file" | "commentary";
+  commentary?: string;
+  webSearches?: WebAction[];
+  toolFailures?: Failure[];
   final?: string;
   revision?: number;
   overlap?: boolean;
@@ -44,6 +64,7 @@ type Revision = {
   at: number;
 };
 type State = {
+  project: Project;
   commandVersion?: number;
   doc: Block[];
   rev: number;
@@ -53,6 +74,12 @@ type State = {
   sourceNotes: Record<string, Pin[]>;
 };
 type Response = { sources?: Pin[]; rev: number; run?: Run; duplicate?: boolean };
+const draftAccess = $<HTMLInputElement>("#document-access"),
+  projectAccess = $<HTMLInputElement>("#project-access"),
+  explore = $<HTMLInputElement>("#explore");
+function access() {
+  return { document: draftAccess.checked, projectAccess: projectAccess.checked };
+}
 const prompt = $<HTMLTextAreaElement>("#prompt"),
   panel = $("#panel"),
   log = $("#log");
@@ -117,18 +144,17 @@ function alertUser(message = "") {
   $("#error").hidden = !message;
   $("#error").textContent = message;
 }
+let projectToken = "";
 class Rejected extends Error {}
 async function request(path: string, data?: object) {
-  const res = await fetch(
-    path,
-    data
-      ? {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(data),
-        }
-      : {},
-  );
+  const headers = new Headers();
+  if (projectToken) headers.set("X-Folio-Project", projectToken);
+  if (data) headers.set("Content-Type", "application/json");
+  const res = await fetch(path, {
+    headers,
+    method: data ? "POST" : "GET",
+    body: data ? JSON.stringify(data) : undefined,
+  });
   if (!res.headers.get("content-type")?.includes("application/json"))
     throw Error("Folio disconnected. Keep this tab open and copy unsaved text.");
   const result = await res.json();
@@ -158,9 +184,33 @@ function updateCount() {
       .find((b) => b.kind === "h1")
       ?.text.slice(0, 60) || "Untitled") + " · Folio";
 }
+function staleSupport(r: Run) {
+  if (!r.support || !r.commandId) return false;
+  const doc = ed.get();
+  const index = doc.findIndex((b) => b.id === r.commandId);
+  const previous = doc
+    .slice(0, index)
+    .reverse()
+    .find((b) => b.kind !== "note" && b.text.trim());
+  return (
+    (previous?.id ?? null) !== r.preceding ||
+    r.support.some(
+      (expected) =>
+        !same(
+          doc.find((b) => b.id === expected.id),
+          expected,
+        ),
+    )
+  );
+}
 function observeTarget() {
   const r = current();
   if (r?.mode === "revise" && !same(block(r.target), r.base)) touched = r.id;
+  if (r && !r.manual && staleSupport(r)) {
+    r.manual = r.staleEvidence = true;
+    stopInsertion();
+    queueMicrotask(() => ed.refresh());
+  }
 }
 function changed(action: string) {
   updateCount();
@@ -227,6 +277,10 @@ function change(command: { op: string; [key: string]: unknown }, snapshot = ed.g
       if (command.op === "accept" && r?.status !== "accepted" && r?.status !== "adjusted")
         throw Error("Acceptance could not be confirmed. Reload to compare the saved text.");
       if (r) {
+        if (r.manual && r.id === autoId) {
+          stopInsertion();
+          queueMicrotask(() => ed.refresh());
+        }
         if (r.mode === "command" && command.op === "start" && r.shortcut === "now" && !r.manual)
           launchedCommand = r.id;
         const index = runs.findIndex((v) => v.id === r.id);
@@ -278,6 +332,57 @@ function advanceBatch(r: Run) {
   if (batch.length) void runTask(batch[0]);
 }
 
+function latestAction(r: Run) {
+  const read = r.reads?.at(-1),
+    web = r.webSearches?.at(-1);
+  switch (r.activity) {
+    case "final":
+      return "Writing the reply…";
+    case "commentary":
+      return r.commentary;
+    case "file":
+      return "Created " + r.files?.at(-1)?.path;
+    case "read":
+      if (read) return describeRead(read);
+      break;
+    case "web":
+      if (web) return describeWeb(web);
+      break;
+    case "blocked":
+      return "Codex is still working…";
+  }
+  return r.adapter + " is working…";
+}
+
+function progress(r: Run) {
+  const status = el("div", "", "run-progress");
+  const latest = el("span", "", "last-action");
+  latest.setAttribute("role", "status");
+  const timer = el("small");
+  timer.id = "elapsed";
+  const issue = el("small", "", "run-warning");
+  status.append(latest, timer, issue);
+  updateProgress(status, r);
+  return status;
+}
+
+function updateProgress(status: HTMLElement, r: Run) {
+  const seconds = Math.max(0, Math.floor(Date.now() / 1000 - r.events[r.events.length - 1].at));
+  const timer = status.querySelector("#elapsed")!;
+  timer.textContent =
+    seconds < 60 ? seconds + "s" : Math.floor(seconds / 60) + "m " + (seconds % 60) + "s";
+  const latest = status.querySelector<HTMLElement>(".last-action")!;
+  const label = latestAction(r) || "Codex is working…";
+  if (latest.textContent !== label) {
+    latest.textContent = label;
+    latest.title = label;
+  }
+  const issue = status.querySelector<HTMLElement>(".run-warning")!;
+  const failure = r.toolFailures?.at(-1);
+  issue.hidden = !failure;
+  if (failure) issue.textContent = describeFailure(failure);
+}
+
 function poll() {
   clearTimeout(pollTimer);
   pollTimer = window.setTimeout(async () => {
@@ -300,10 +405,11 @@ function poll() {
         showResult(next);
         return;
       }
-      const elapsed = $("#elapsed");
-      if (elapsed)
-        elapsed.textContent =
-          Math.max(0, Math.floor(Date.now() / 1000 - r.events[r.events.length - 1].at)) + "s";
+      if (next) {
+        Object.assign(r, next);
+        const status = $(".run-progress");
+        if (status) updateProgress(status, next);
+      }
     } catch {
       if (!failed) $("#save").textContent = "Reconnecting…";
     }
@@ -331,6 +437,8 @@ function attachment(b: Block | undefined) {
 }
 function setDetached(value: boolean) {
   detached = value;
+  draftAccess.checked = !value;
+  if (value) explore.checked = projectAccess.checked = false;
   ed.refresh();
   $("#excerpt").hidden = true;
   compose();
@@ -367,7 +475,11 @@ function compose() {
     ? "1 block attached"
     : revise
       ? "Choose a block"
-      : "Question only";
+      : draftAccess.checked
+        ? "Draft access"
+        : projectAccess.checked
+          ? "Project access"
+          : "Question only";
   $<HTMLButtonElement>("#preview-context").disabled = busy || (revise && !passage);
   $("#context").textContent = excerpt;
   $("#excerpt").textContent = excerpt;
@@ -398,7 +510,7 @@ async function start() {
   compose();
   touched = "";
   draft = undefined;
-  await change({ op: "start", target: b?.id ?? null, mode, prompt: instruction });
+  await change({ op: "start", target: b?.id ?? null, mode, prompt: instruction, ...access() });
   busy = false;
   if (!failed) {
     prompt.value = "";
@@ -434,7 +546,7 @@ function armInsertion(id: string) {
       document.hasFocus() &&
       !busy &&
       !ed.view.composing &&
-      !$<HTMLDialogElement>("#inspector").open &&
+      !document.querySelector("dialog[open]") &&
       rect.top > $("#tools").getBoundingClientRect().bottom &&
       rect.bottom < window.innerHeight &&
       document.elementFromPoint(rect.left + 2, rect.top + 2) === clock;
@@ -447,7 +559,7 @@ async function decide(r: Run, op: string, text?: string, automatic = false) {
   if (busy || failed || ed.view.composing || current()?.id !== r.id) return;
   const snapshot = ed.get();
   if (op === "accept") {
-    if (r.mode !== "revise") return;
+    if (r.mode !== "revise" || (automatic && (r.manual || staleSupport(r)))) return;
     if (conflict(r) || !same(block(r.target), r.base)) return;
     if (!text?.trim() || /[\r\n]/.test(text) || text === r.base.text) {
       alertUser("Use a single paragraph with new wording.");
@@ -501,6 +613,8 @@ function compare(r: Run & RevisionTarget, b: Block) {
     actions.append(button("Discard", () => decide(r, "reject")));
   } else {
     area.append(el("div", r.adapter + (r.insertId ? " · insert below" : " suggestion"), "label"));
+    if (r.staleEvidence)
+      area.append(el("p", "Supporting text changed. Review before inserting.", "meta"));
     if (draft === undefined) {
       const proposal = el("div");
       const diff = el("details");
@@ -602,6 +716,18 @@ function followUp(r: Run) {
   return box;
 }
 
+function retryCommand(id: string, actions: HTMLElement) {
+  actions.append(
+    button("Retry @now", () => {
+      if (busy || failed || current() || ed.view.composing) return;
+      const command = parseShortcut(block(id)?.text || "", id);
+      if (command?.kind !== "now" || !command.instruction)
+        return alertUser("Enter an @now instruction to retry.");
+      void submitShortcut(command);
+    }),
+  );
+}
+
 function inlineNote(id: string, task: Run | undefined, targetExists: boolean, action: string) {
   const area = el("div", "", "note-tools");
   area.contentEditable = "false";
@@ -644,14 +770,17 @@ function inlineNote(id: string, task: Run | undefined, targetExists: boolean, ac
           }),
         );
     }
+    if (
+      task.shortcut === "now" &&
+      !task.parentId &&
+      !current() &&
+      ["failed", "interrupted", "cancelled"].includes(task.status)
+    )
+      retryCommand(id, actions);
     if (task.status === "queued") actions.append(taskActions(task, true));
     if (task.status === "working") {
-      const elapsed = el("small", task.adapter);
-      elapsed.id = "elapsed";
-      actions.append(
-        elapsed,
-        button("Stop", () => decide(task, "cancel")),
-      );
+      area.append(progress(task));
+      actions.append(button("Stop", () => decide(task, "cancel")));
     } else if (active(task) && task.mode === "revise") {
       if (!targetExists) {
         area.append(details("Target deleted · suggested wording", task.proposal!));
@@ -761,6 +890,7 @@ function decorations(doc: Node) {
               n.attrs.kind,
               changed,
               changed ? n.textContent : "",
+              r.staleEvidence,
               draft !== undefined,
             ].join(":"),
             side: -1,
@@ -784,9 +914,21 @@ function savedContext(r: Run) {
     return r.base
       ? details("Context supplied · r" + r.baseRev, before(r.base))
       : el("p", "No passage attached", "meta");
-  const link = button("View context · r" + r.baseRev, () =>
-    inspectContext(context, r.mode, r.adapter, r.baseRev, r.lookup, r.lookups),
-  );
+  const link = button("View context · r" + r.baseRev, () => {
+    const saved = runs.find((item) => item.id === r.id) ?? r;
+    return inspectContext(
+      context,
+      r.mode,
+      r.adapter,
+      r.baseRev,
+      r.lookup,
+      r.lookups,
+      saved.reads ?? (saved.status === "queued" ? saved.deferred?.reads : []),
+      saved.evidence,
+      saved.toolFailures,
+      saved.webSearches,
+    );
+  });
   link.className = "context-link";
   link.setAttribute("aria-haspopup", "dialog");
   return link;
@@ -823,6 +965,7 @@ async function submitShortcut(
     attached: !parentId && sourceNotes.has(commandId) && block(commandId)?.kind === "note",
     commandId,
     parentId,
+    projectAccess: projectAccess.checked,
     prompt: instruction,
   });
   if (!queue) busy = false;
@@ -946,8 +1089,7 @@ function conversation() {
               : statusName(r.status)),
       ),
     );
-    if (r.mode === "command" && r.status === "working")
-      row.append(el("small", "Choosing a passage and response…"));
+
     if (r.answer || r.error) row.append(agentResponse(r, "reply"));
     if (r.proposal && !active(r)) row.append(details("Original suggestion", r.proposal));
     const actions = el("div", "", "actions");
@@ -956,9 +1098,7 @@ function conversation() {
         if (r.mode === "revise" && block(r.target))
           actions.append(button("Jump to target", () => jump(r)));
         actions.append(button("Stop", () => decide(r, "cancel")));
-        const elapsed = el("small");
-        elapsed.id = "elapsed";
-        actions.append(elapsed);
+        row.append(progress(r));
       } else if (r.mode === "revise" && block(r.target)) {
         actions.append(button("Review in document", () => jump(r), true));
       } else {
@@ -1033,7 +1173,15 @@ async function historyView() {
       d.append(
         el("p", "Deferred · " + r.deferred.text),
         button("Initial context", () =>
-          inspectContext(r.deferred!.modelContext, "command", r.adapter, r.baseRev),
+          inspectContext(
+            r.deferred!.modelContext,
+            "command",
+            r.adapter,
+            r.baseRev,
+            undefined,
+            [],
+            r.deferred!.reads,
+          ),
         ),
       );
     if (r.proposal) d.append(el("p", "Original suggestion\n" + r.proposal));
@@ -1082,6 +1230,7 @@ async function sourceRequest(commandId: string, preview: boolean) {
   if (!preview) return;
   const data = {
     op: "preview",
+    projectAccess: projectAccess.checked,
     attached: true,
     commandId,
     shortcut: kind,
@@ -1093,6 +1242,26 @@ async function sourceRequest(commandId: string, preview: boolean) {
 
 async function boot() {
   const state: State = await request("/state");
+  projectToken = state.project.token;
+  projects(
+    state.project,
+    request,
+    () => ed.get(),
+    async () => {
+      if (busy || ed.view.composing || current()?.status === "working")
+        throw Error("Finish the current action before switching.");
+      if (
+        draft !== undefined ||
+        prompt.value.trim() ||
+        Array.from(document.querySelectorAll<HTMLTextAreaElement>(".follow-up textarea")).some(
+          (t) => t.value.trim(),
+        )
+      )
+        throw Error("Finish or clear your unsent draft before switching.");
+      await flush();
+      if (failed || dirty || pending) throw Error("Save your writing before switching.");
+    },
+  );
   commandVersion = state.commandVersion ?? 0;
   rev = state.rev;
   runs = state.runs;
@@ -1147,6 +1316,15 @@ async function boot() {
     $("#excerpt").hidden = !$("#excerpt").hidden;
     $("#context").setAttribute("aria-expanded", String(!$("#excerpt").hidden));
   };
+  draftAccess.onchange = compose;
+  projectAccess.onchange = () => {
+    explore.checked = projectAccess.checked;
+    compose();
+  };
+  explore.onchange = () => {
+    projectAccess.checked = explore.checked;
+    compose();
+  };
   $("#remove-context").onclick = () => setDetached(true);
   $("#attach").onclick = () => setDetached(false);
   $("#attachment").onkeydown = (e) => {
@@ -1161,6 +1339,8 @@ async function boot() {
       mode,
       target: passage?.id ?? null,
       passage,
+      ...access(),
+      doc: draftAccess.checked ? ed.get() : undefined,
       prompt: prompt.value.trim(),
     });
     void inspectContext(preview, mode, adapter);
@@ -1178,7 +1358,7 @@ async function boot() {
       !e.defaultPrevented &&
       e.key === "Escape" &&
       !e.isComposing &&
-      !$<HTMLDialogElement>("#inspector").open
+      !document.querySelector("dialog[open]")
     ) {
       if (side.visible() && panel.hidden) side.close();
       else openPanel(false);
