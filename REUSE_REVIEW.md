@@ -1,10 +1,18 @@
 # Folio reuse review
 
-12 December 2026 · Single editor, one explicit block, one outstanding request
+Original source review · 12 December 2026. The upstream revisions, dates and licensing observations below refer to that review.
 
 **Keep ProseMirror, SQLite and Codex App Server.** Folio has one writer. While the editor types, Codex produces a candidate against a snapshot. Introducing a second writer would create synchronization work and still leave Folio responsible for authorization, review and history. No new dependency or upstream application code was added.
 
-## Changes made
+## Application update · 17 December 2026
+
+The current implementation still uses one editor and one active turn or pending review. Multiple commands can wait in the queue. These changes reuse the existing stack.
+
+- [ProseMirror transactions](web/editor.ts) apply a selected set of Document changes as a single undo group. [The validator](folio/edits.py) checks eligible targets and links matching undo and redo transitions to the accepted request. Reverting an arbitrary earlier change independently remains deferred.
+- [The existing App Server adapter](folio/agent.py) supports same-turn navigation, advisory edit highlights and separate proposal discussions. [The architecture review](ARCHITECTURE_REVIEW.md) describes the tools and review boundaries.
+- [The store](folio/store.py) uses Python’s standard-library zlib for new snapshots and request records. The History panel groups changes for reading while SQLite keeps the underlying revisions. [Pictures](web/media.ts) reuse paragraph content and editor decorations.
+
+## Original editor changes
 
 | Folio code | Reuse and evidence |
 | --- | --- |
@@ -29,9 +37,9 @@ For any future source extraction preserve applicable copyright and license notic
 
 ## Decisions for the minimum core
 
-- **Rich text and Markdown — retain.** ProseMirror (MIT) already owns composition, selection and undo. [Tiptap UniqueID](https://github.com/ueberdosis/tiptap/blob/main/packages/extension-unique-id/src/unique-id.ts) (MIT) handles more paste and collaboration cases but adds Tiptap lifecycle and [peer dependencies](https://github.com/ueberdosis/tiptap/blob/main/packages/extension-unique-id/package.json) for one block type. Defer [MarkdownSerializer](https://github.com/ProseMirror/prosemirror-markdown/blob/master/src/to_markdown.ts) until export. It needs a public-only projection and custom handlers for Folio’s flat schema. ProseMirror [moved its repositories](https://github.com/ProseMirror/prosemirror-history#readme). The old GitHub mirrors are archived.
+- **Rich text and Markdown — retain.** ProseMirror (MIT) already owns composition, selection and undo. [Tiptap UniqueID](https://github.com/ueberdosis/tiptap/blob/main/packages/extension-unique-id/src/unique-id.ts) (MIT) handles more paste and collaboration cases but adds Tiptap lifecycle and [peer dependencies](https://github.com/ueberdosis/tiptap/blob/main/packages/extension-unique-id/package.json) for one block type. The [exporter](web/projects.ts) projects the flat schema onto public blocks and handles picture references. Reconsider [MarkdownSerializer](https://github.com/ProseMirror/prosemirror-markdown/blob/master/src/to_markdown.ts) if richer structures justify custom handlers. ProseMirror [moved its repositories](https://github.com/ProseMirror/prosemirror-history#readme). The old GitHub mirrors are archived.
 - **Scope, comments and conflicts — retain.** Keep [node decorations](web/main.ts), the review widget and the [atomic base check](folio/store.py). Reject any changed target even if the same words exist elsewhere. For later attached notes, map endpoints with [mapResult](https://prosemirror.net/docs/ref/#transform.Mappable.mapResult), then verify the block ID and excerpt. Flag missing or ambiguous anchors. Avoid automatic relocation via [quote or pattern fallback](https://github.com/EveryInc/proof-sdk/blob/fb2578758f1c62776301209131181643c5f4a19a/src/editor/plugins/comments.ts). Context never grants edit rights.
 - **Retain the decision log. Defer selective undo.** [Yjs UndoManager](https://docs.yjs.dev/api/undo-manager) ([MIT](https://github.com/yjs/yjs/blob/main/LICENSE)) can track origins if independent writers arrive. Current acceptance needs one undo group. [ChangeSet.addSteps](https://github.com/ProseMirror/prosemirror-changeset/blob/master/src/changeset.ts) can merge applied ranges with metadata, but rejected suggestions produce no steps. For future RSI, retain the run base and acceptance parent separately. An intervening human edit belongs to the latter. Keep supplied context, original proposal, final wording and even zero-delta decisions in SQLite. Snapshots show what survived at block level. Exact per-character provenance and explicit review-open events remain unrecorded.
 - **Codex — retain now, discuss transport replacement later.** The [official Python SDK](https://pypi.org/project/openai-codex/) (Apache-2.0) is the strongest standalone candidate. Its [turn handle](https://github.com/openai/codex/blob/main/sdk/python/docs/api-reference.md) offers structured output, streaming and interruption. It could retire [rpc.py](folio/rpc.py) and parts of [agent.py](folio/agent.py), at the cost of [a pinned runtime](https://github.com/openai/codex/blob/main/sdk/python/docs/faq.md) and Python dependencies. Before switching, prove equivalent approval handling, read-only ephemeral threads, thread/turn IDs, cancellation and offline startup. Keep Folio’s context and proposal validation independent of the client.
 
-**Verification.** `npm test` passed the type check, build, 11 Python tests and [Chrome walkthrough](tests/browser.mjs), including new native history, split identity and long-rewrite regressions. The live adapter was unchanged. No model calls were made for this review.
+**Original verification.** The 12 December review ran the type check, build, 11 Python tests and [Chrome walkthrough](tests/browser.mjs), including native history, split identity and long-rewrite regressions. The adapter was unchanged and that review made no model calls. See the [handoff](NEXT_SESSION.md#verification) for the latest suite and separate live checks.

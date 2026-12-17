@@ -14,6 +14,19 @@ from .store import Invalid
 def test_reply(run, store):
     # Exercise the same explicit write as a live tool call, separately from the reply.
     prompt = run["prompt"].casefold()
+    if run.get("reviewing"):
+        followup = run["discussion"][-1]["instruction"]
+        return dict(answer="Test reply — I kept the original meaning.",
+                    proposal="" if followup.endswith("?") else "By dawn the ferry had arrived.")
+    if run["mode"] == "document":
+        blocks = run["context"]["blocks"]
+        if not blocks or "outline" in prompt:
+            changes = [dict(operation="insert", target=0, kind=kind, text=text) for kind, text in
+                       [("h1", "The crossing"), ("h2", "Before dawn"), ("p", "A boat arrives.")]]
+        else:
+            changes = [dict(operation="replace", target=b["number"], kind=b["kind"], text="Revised "+b["text"])
+                       for b in blocks if "offset" not in b][:2]
+        return dict(answer="Test proposal for the draft.", changes=changes)
     if run["mode"] != "revise" and prompt == "make a timetable file":
         path = store.write_output(run["id"], "Times.csv", "Route,Time\nEast,06:00")
         answer = "Saved the timetable in " + path + "."
@@ -56,7 +69,7 @@ WRITE_ARTEFACT = {
     "type": "function", "name": "write_artefact",
     "description": "Write requested supporting material under the project working directory. Returns the actual relative path, using a fresh name on collision.",
     "inputSchema": {"type": "object", "additionalProperties": False, "required": ["path", "text"],
-                    "properties": {"path": {"type": "string", "description": "Relative path ending in .md, .txt, .csv or .tsv"},
+                    "properties": {"path": {"type": "string", "description": "Relative path ending in .md, .txt, .csv, .tsv or .svg (static UTF-8 plot with no scripts or external references)"},
                                    "text": {"type": "string", "description": "Complete UTF-8 file contents"}}},
 }
 
@@ -82,7 +95,7 @@ def live_reply(run, stop, record, store):
         account = rpc.request("account/read", {"refreshToken": False})
         if account.get("requiresOpenaiAuth", True) and not account.get("account"):
             raise Invalid("Run codex login, then try again.")
-        context = run["modelContext"]
+        context = run["discussion"][-1]["modelContext"] if run.get("reviewing") else run["modelContext"]
         thread = rpc.request("thread/start", {
             "cwd": cwd, "sandbox": "read-only", "approvalPolicy": "on-request", "ephemeral": True,
             "environments": [], "config": {"project_doc_max_bytes": 0},
@@ -179,7 +192,7 @@ class Agent:
     def start(self, run):
         stop = threading.Event()
         with self.lock:
-            self.tasks[run["id"]] = stop
+            self.tasks[run.get("reviewing", run["id"])] = stop
         threading.Thread(target=self._work, args=(run, stop), daemon=True).start()
 
     def stop(self, key):
@@ -189,6 +202,9 @@ class Agent:
 
     def _work(self, run, stop):
         key = run["id"]
+        token = run.get("reviewing")
+        def update(**fields):
+            self.store.update(key, feedback=token, **fields)
         try:
             if self.delay is not None:
                 if stop.wait(self.delay):
@@ -196,22 +212,22 @@ class Agent:
                 result = test_reply(run, self.store)
             else:
                 def record(meta):
-                    self.store.update(key, metadata=meta)
+                    update(metadata=meta)
                 result = live_reply(run, stop, record, self.store)
             if not stop.is_set():
                 if not isinstance(result, dict):
                     raise Invalid("No structured reply from Codex.")
-                self.store.update(key, result=result)
+                update(result=result)
         except (Invalid, LibraryError) as exc:
-            self.store.update(key, error=str(exc))
+            update(error=str(exc))
         except FileNotFoundError:
-            self.store.update(key, error="Codex CLI is missing. Install it and run codex login.")
+            update(error="Codex CLI is missing. Install it and run codex login.")
         except Problem as exc:
             message = ("Codex App Server did not acknowledge a request within 30 seconds."
                        if str(exc) == "runtime_timeout" else "Codex App Server failed. Check the CLI and your sign-in.")
-            self.store.update(key, error=message)
+            update(error=message)
         except (OSError, ValueError, KeyError, TypeError):
-            self.store.update(key, error="No valid reply from Codex. Check the CLI and your sign-in.")
+            update(error="No valid reply from Codex. Check the CLI and your sign-in.")
         finally:
             with self.lock:
-                self.tasks.pop(key, None)
+                self.tasks.pop(token or key, None)

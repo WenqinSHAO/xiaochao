@@ -35,6 +35,7 @@ type Source = Item & {
 type Library = { root: string; items: Item[]; pins: Pin[]; source?: Source };
 type Selection = Pick<Pin, "source" | "start" | "end" | "text"> & { body?: string };
 type SourceTask = {
+  undone?: boolean;
   commandId?: string;
   status: string;
   sources?: Pin[];
@@ -246,7 +247,13 @@ export function workspace(ui: {
       if (block.kind !== "note") continue;
       const task = tasks.get(block.id);
       const refs = links.get(block.id) || task?.sources;
-      if (refs) comments.push({ id: block.id, text: block.text, refs, status: task?.status });
+      if (refs)
+        comments.push({
+          id: block.id,
+          text: block.text,
+          refs,
+          status: task?.undone ? "undone" : task?.status,
+        });
     }
     showComments();
   }

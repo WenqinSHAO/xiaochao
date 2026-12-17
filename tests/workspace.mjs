@@ -370,6 +370,101 @@ try {
   await saved();
   assert.match((await state()).doc[0].text, /Correction/);
   console.log("PASS changed source disarms the countdown without losing typing");
+  await find(".ProseMirror > p").last().click();
+  await page.keyboard.type("@now Tighten this.");
+  await page.keyboard.press("Enter");
+  await find(".scope-marker").first().waitFor();
+  const review = find(".review");
+  for (const [i, instruction] of ["Why?", "Try another wording."].entries()) {
+    await review.getByRole("button", { name: "Discuss", exact: true }).click();
+    await review.getByLabel("Discuss suggestion").fill(instruction);
+    await review.getByLabel("Discuss suggestion").press("Enter");
+    await review.locator(".proposal-turn").nth(i).waitFor();
+  }
+  await review.locator(".decision-reason summary").click();
+  await review.getByLabel("Decision note").fill("I like this rhythm.");
+  await review.getByRole("button", { name: "Accept", exact: true }).click();
+  await saved();
+  const accepted = (await state()).runs.at(-1);
+  assert.equal(accepted.discussion.length, 2);
+  assert.equal(accepted.reason, "I like this rhythm.");
+  assert.equal(accepted.final, "By dawn the ferry had arrived.");
+  await click("#undo");
+  await saved();
+  await find(".resolved-edit")
+    .last()
+    .getByText(/Undone/)
+    .waitFor();
+  await click("#redo");
+  await saved();
+  assert.equal((await state()).runs.at(-1).undone, false);
+  await click("#history");
+  await find("#timeline")
+    .getByText(/I like this rhythm/)
+    .waitFor({ state: "attached" });
+  await click("#close");
+  console.log("PASS discussion, reason and resolved inline undo/redo history");
+  await find(".ProseMirror > p").last().click();
+  for (const text of ["@todo Check first", "@todo Check second"]) {
+    await page.keyboard.type(text);
+    await page.keyboard.press("Enter");
+  }
+  await saved();
+  const priorDraft = await state();
+  assert.deepEqual(
+    priorDraft.runs.slice(-2).map((r) => r.status),
+    ["queued", "queued"],
+  );
+  await click("#assistant");
+  await click("#whole-draft");
+  await find("#include-notes").check();
+  await find("#prompt").fill("Make an outline");
+  await click("#preview-context");
+  await find("#inspector")
+    .getByText(/Shared notes and tasks/)
+    .waitFor();
+  await page.keyboard.press("Escape");
+  await click("#send");
+  await find(".change-card").nth(2).waitFor();
+  await find(".change-card input").nth(1).uncheck();
+  await page.getByRole("button", { name: "Apply selected" }).click();
+  await saved();
+  const newDraft = await state();
+  assert.deepEqual(
+    newDraft.doc.slice(0, 2).map((b) => b.kind),
+    ["h1", "p"],
+  );
+  assert.deepEqual(newDraft.runs.at(-1).selected, [0, 2]);
+  assert.equal(newDraft.runs.at(-1).context.editorialNotes.length, 4);
+  await click("#undo");
+  await saved();
+  assert.deepEqual((await state()).doc, priorDraft.doc);
+  assert.ok((await state()).runs.at(-1).undone);
+  await click("#close");
+  console.log("PASS consecutive typed todos, notes access, partial outline and one-step undo");
+  await find("#picture-file").setInputFiles({
+    name: "Ferry (plot).svg",
+    mimeType: "image/svg+xml",
+    buffer: Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60"><circle cx="30" cy="30" r="20"/></svg>',
+    ),
+  });
+  await page.waitForFunction(() => document.querySelector(".picture img")?.naturalWidth === 60);
+  await saved();
+  await page.reload();
+  await find(".picture img").waitFor();
+  await click("#projects");
+  for (const format of ["md", "html"]) {
+    const waiting = page.waitForEvent("download");
+    await click("#export-" + format);
+    const text = readFileSync(await (await waiting).path(), "utf8");
+    assert.ok(
+      text.includes(
+        format === "md" ? "(media/Ferry%20%28plot%29.svg)" : "data:image/svg+xml;base64,",
+      ),
+    );
+  }
+  console.log("PASS project picture, preview and portable HTML / relative Markdown exports");
   assert.deepEqual(errors, []);
   console.log(
     "PASS outline, Markdown, CSV, pin selection, preview, manual approval, source return, deferred tasks, restart, chat and project file separation, mobile",

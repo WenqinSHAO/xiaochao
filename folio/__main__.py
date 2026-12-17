@@ -8,8 +8,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 
+from . import media
 from .library import LibraryError
-from .store import Invalid, dump, preview
+from .store import Invalid, dump, get_run, preview
 from .projects import Projects
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,7 +30,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -56,18 +57,27 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ASSETS:
             path, mime = ASSETS[self.path]
             return self.reply(s.assets[self.path], mime=mime)
-        if self.path in ("/state", "/history"):
+        if self.path in ("/state", "/history", "/timeline"):
             with s.projects.lock:
                 if self.headers.get("X-Folio-Project", s.projects.token) != s.projects.token:
                     return self.reply({"error": "Project changed. Reload this tab."}, 409)
-                state = dict(s.projects.store.state(self.path == "/history"), adapter=s.projects.agent.name,
-                             project=s.projects.info(), commandVersion=4)
+                key = self.headers.get("X-Folio-Run")
+                if self.path == "/state" and key:
+                    with s.projects.store.transaction() as db:
+                        try:
+                            state = {"runs": [get_run(db, key)]}
+                        except Invalid as exc:
+                            return self.reply({"error": str(exc)}, 409)
+                else:
+                    history = "timeline" if self.path == "/timeline" else self.path == "/history"
+                    state = dict(s.projects.store.state(history), adapter=s.projects.agent.name,
+                                 project=s.projects.info(), commandVersion=4)
             return self.reply(state)
         return self.reply({}, 404)
 
     def do_POST(self):
         s = self.server
-        if (self.path not in ("/change", "/preview", "/library", "/projects") or self.headers.get("Host") != s.host
+        if (self.path not in ("/change", "/preview", "/library", "/projects", "/media") or self.headers.get("Host") != s.host
                 or self.headers.get("Origin") != "http://" + s.host or not self.authenticated()
                 or self.headers.get_content_type() != "application/json"):
             return self.reply({"error": "Session expired. Open a new login link."}, 403)
@@ -96,16 +106,18 @@ class Handler(BaseHTTPRequestHandler):
                 raise Invalid("Unknown project operation.")
             projects.open(data["name"], data["op"] == "create")
             return projects.info()
+        if self.path == "/media":
+            return media.handle(store.root, data)
         if self.path == "/library":
             return store.artefacts(data)
         if self.path == "/preview":
             with store.transaction() as db:
                 return preview(data, db, store.root)
         result = store.change(data, agent.name)
-        if data["op"] in ("start", "run-task"):
+        if data["op"] in ("start", "run-task", "feedback"):
             agent.start(result["run"])
         if data["op"] == "cancel":
-            agent.stop(data["id"])
+            agent.stop(result.get("stopKey", data["id"]))
         return result
 
 

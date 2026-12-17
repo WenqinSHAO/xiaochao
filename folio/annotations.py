@@ -123,7 +123,7 @@ def sync(db, root, doc, runs, pins):
         task = latest.get(key, {})
         row = db.execute("SELECT excerpts FROM source_notes WHERE block=?", (key,)).fetchone()
         for ref in json.loads(row[0]) if row else task.get("sources", []):
-            add(ref, key, block["text"], task.get("status", "comment"))
+            add(ref, key, block["text"], "undone" if task.get("undone") else task.get("status", "comment"))
 
     warnings = []
     for path, notes in grouped.items():

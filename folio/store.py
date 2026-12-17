@@ -3,11 +3,12 @@ import json
 import re
 import sqlite3
 import time
+import zlib
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from . import annotations, library, project, tools
+from . import annotations, edits, library, media, project, tools
 from .context import command_context, find_blocks, manuscript, model_context
 
 KINDS = {"p", "h1", "h2", "bullet", "number", "note"}
@@ -62,7 +63,7 @@ def command_sources(db, data):
 
 def prepare_request(data, doc, parent=None, sources=None, db=None, root=None):
     mode, target = data["mode"], data.get("target")
-    require(mode in ("discuss", "revise", "command"), "Unknown mode.")
+    require(mode in ("discuss", "revise", "command", "document"), "Unknown mode.")
     prompt = data["prompt"].strip()
     require(len(prompt) <= 12000, "Enter a shorter instruction.")
     base = block(doc, target)
@@ -94,7 +95,7 @@ def prepare_request(data, doc, parent=None, sources=None, db=None, root=None):
         if target is not None or mode == "revise":
             require(base and base["kind"] != "note", "Choose a manuscript block.")
         run["context"] = {"paragraph": base["text"]} if base else {}
-        if data.get("document") is True:
+        if data.get("document") is True or mode == "document":
             run["document"] = True
             blocks = manuscript(doc)
             scope = run["context"]
@@ -102,9 +103,29 @@ def prepare_request(data, doc, parent=None, sources=None, db=None, root=None):
             scope["outline"] = find_blocks(blocks, 1)["results"]
             if base:
                 scope["focusedBlock"] = next((b["number"] for b in blocks if b["id"] == target), None)
+            if mode == "document":
+                require(target is None, "Document review has no fixed target.")
+                marker = dict(id=uid(), kind="note", text="")
+                scope = run["context"] = command_context([*doc, marker], marker, prompt)
+                scope.pop("here")
             if db is not None:
+                saved = runs(db)
+                if data.get("notes") is True:
+                    run["notes"] = True
+                    tasks = {r["commandId"]: r for r in saved if r.get("commandId")}
+                    scope["editorialNotes"] = []
+                    n = 0
+                    for b in doc:
+                        if b["kind"] == "note" and b["text"].strip():
+                            task = tasks.get(b["id"], {})
+                            scope["editorialNotes"].append(dict(afterBlock=n, text=b["text"],
+                                status="undone" if task.get("undone") else task.get("status", "note"),
+                                todo=task.get("deferred", {}).get("text")))
+                        elif b["kind"] != "note" and b["text"].strip():
+                            n += 1
                 pairs = [dict(instruction=r["prompt"][:1000], answer=r["answer"][:3000])
-                         for r in runs(db) if r.get("document") and r["status"] == "answered"
+                         for r in saved if r.get("document") and r["status"] == "answered"
+                         and (not r.get("notes") or run.get("notes"))
                          and r["mode"] == "discuss" and not r.get("commandId")]
                 if pairs:
                     scope["exchange"] = pairs[-3:]
@@ -134,8 +155,8 @@ def prepare_request(data, doc, parent=None, sources=None, db=None, root=None):
 
 def preview(data, db=None, root=None):
     # Use the same draft and history as submission, without persisting an unsent request.
-    require(data["mode"] in ("discuss", "revise"), "Unknown mode.")
-    doc = data["doc"] if data.get("document") else ([] if data["passage"] is None else [data["passage"]])
+    require(data["mode"] in ("discuss", "revise", "document"), "Unknown mode.")
+    doc = data["doc"] if data.get("document") or data["mode"] == "document" else ([] if data["passage"] is None else [data["passage"]])
     if doc:
         validate(doc)
     return prepare_request(data, doc, db=db, root=root)["modelContext"]
@@ -149,25 +170,34 @@ def event(run, status):
 def get_run(db, key):
     row = db.execute("SELECT data FROM runs WHERE id=?", (key,)).fetchone()
     require(row, "Unknown request.")
-    return json.loads(row[0])
+    return unpack(row[0])
 
 
 def put(db, run):
     db.execute("INSERT INTO runs VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
-               (run["id"], dump(run)))
+               (run["id"], pack(run)))
 
 
 def runs(db):
-    return [json.loads(row[0]) for row in db.execute("SELECT data FROM runs ORDER BY rowid")]
+    return [unpack(row[0]) for row in db.execute("SELECT data FROM runs ORDER BY rowid")]
+
+
+def pack(value):
+    return zlib.compress(dump(value).encode(), 3)
+
+
+def unpack(data):
+    # Existing text snapshots stay readable. New snapshots can use SQLite BLOB storage.
+    return json.loads(zlib.decompress(data) if isinstance(data, bytes) else data)
 
 
 def head(db):
     rev, data = db.execute("SELECT id,doc FROM revisions ORDER BY id DESC LIMIT 1").fetchone()
-    return rev, json.loads(data)
+    return rev, unpack(data)
 
 
 def original(db, run):
-    return json.loads(db.execute("SELECT doc FROM revisions WHERE id=?", (run["baseRev"],)).fetchone()[0])
+    return unpack(db.execute("SELECT doc FROM revisions WHERE id=?", (run["baseRev"],)).fetchone()[0])
 
 
 def preceding(doc, anchor):
@@ -190,10 +220,62 @@ def check_support(run, doc):
     return False
 
 
+def finish_feedback(r, result=None, error=None):
+    exchange = r["discussion"][-1]
+    if error:
+        exchange["error"] = error
+    else:
+        require(isinstance(result, dict) and set(result) == {"answer", "proposal"} and
+                isinstance(result["answer"], str) and result["answer"].strip() and
+                line(result["proposal"]), "Invalid discussion reply.")
+        if result["proposal"].strip():
+            require(result["proposal"] != r["base"]["text"], "No change proposed.")
+            r["proposal"] = result["proposal"]
+        exchange.update(result)
+    r.pop("reviewing")
+    event(r, "conflict" if r.get("overlap") else "ready")
+
+
 def revision(db, doc, actor, action, run=None):
     row = db.execute("SELECT max(id) FROM revisions").fetchone()
     return db.execute("INSERT INTO revisions(parent,at,actor,action,run,doc) VALUES (?,?,?,?,?,?)",
-                      (row[0], time.time(), actor, action, run, dump(doc))).lastrowid
+                      (row[0], time.time(), actor, action, run, pack(doc))).lastrowid
+
+
+def timeline(db, requests):
+    """Fold consecutive typing saves for display. Keep the revision log lossless."""
+    boundaries = {r["baseRev"] for r in requests}
+    linked = {o["revision"] for r in requests for o in r.get("outcomes", [])}
+    commands = {r["commandId"] for r in requests if r.get("commandId")}
+    groups = []
+    for key, at, action, run in db.execute("SELECT id,at,action,run FROM revisions ORDER BY id"):
+        if (groups and action == groups[-1]["action"] == "Edited" and
+                groups[-1]["id"] not in boundaries and at - groups[-1]["at"] <= 300):
+            groups[-1].update(id=key, at=at)
+        else:
+            groups.append(dict(id=key, at=at, action=action, run=run))
+    previous = {}
+    items = []
+    for g in groups:
+        doc = original(db, {"baseRev": g["id"]})
+        now = {b["id"]: b for b in doc}
+        if not g["run"] and g["id"] not in linked:
+            changes = [dict(id=k, before=previous.get(k), after=now.get(k))
+                       for k in dict.fromkeys([*now, *previous]) if previous.get(k) != now.get(k)]
+            if g["action"] == "Edited" and any(c["id"] in commands and not c["before"] for c in changes):
+                # The command already has its own history item. Ignore its new trailing blank too.
+                changes = [c for c in changes if c["before"] or
+                           (c["id"] not in commands and c["after"]["text"])]
+            if changes or g["action"] != "Edited":
+                if g["action"] == "Edited":
+                    first = changes[0]["after"] or changes[0]["before"]
+                    g["action"] = ("Edited " if changes[0]["after"] else "Removed ") + (
+                        first["text"][:48] or first["kind"])
+                    if len(changes) > 1:
+                        g["action"] += f" (+{len(changes)-1})"
+                items.append(dict(g, delta=changes))
+        previous = now
+    return items[::-1]
 
 
 class Store:
@@ -215,7 +297,10 @@ class Store:
                 revision(db, [dict(b, id=uid()) for b in doc], "Folio", "Created")
             for r in runs(db):
                 if r["status"] == "working":
-                    event(r, "interrupted")
+                    if r.get("reviewing"):
+                        finish_feedback(r, error="Discussion interrupted.")
+                    else:
+                        event(r, "interrupted")
                     put(db, r)
 
     @contextmanager
@@ -252,9 +337,11 @@ class Store:
             links = {b["id"]: refs for b in doc if b["kind"] == "note"
                      and (refs := library.note_sources(db, b["id"]))}
             result = dict(rev=rev, doc=doc, runs=runs(db), sourceNotes=links)
-            if history:
+            if history == "timeline":
+                result["history"] = timeline(db, result["runs"])
+            elif history:
                 db.row_factory = sqlite3.Row
-                result["history"] = [dict(row, doc=json.loads(row["doc"]))
+                result["history"] = [dict(row, doc=unpack(row["doc"]))
                                      for row in db.execute("SELECT * FROM revisions ORDER BY id DESC")]
             return result
 
@@ -275,11 +362,21 @@ class Store:
                 note = block(incoming, key)
                 require(note and note["kind"] == "note" and not block(doc, key), "Choose a new note.")
                 refs = library.attach(db, self.root, key, data)
-            current = next((r for r in reversed(runs(db)) if r["status"] in ACTIVE), None)
+            previous_runs = runs(db)
+            current = next((r for r in reversed(previous_runs) if r["status"] in ACTIVE), None)
             if doc != incoming:
                 action = data.get("action", "Edited")
                 require(action in ("Edited", "Undo", "Redo"), "Invalid action.")
                 rev = revision(db, incoming, "You", action)
+                if action in ("Undo", "Redo"):
+                    prior = {b["id"]: b for b in doc}
+                    latest = {b["id"]: b for b in incoming}
+                    for past in reversed(previous_runs):
+                        if bool(past.get("undone")) != (action == "Redo"):
+                            continue
+                        if edits.track_decision(past, prior, latest, action, rev):
+                            put(db, past)
+                            break
                 doc = incoming
             if current and check_support(current, doc):
                 put(db, current)
@@ -291,10 +388,28 @@ class Store:
                     event(current, "conflict")
                 put(db, current)
 
+            if current and current.get("changes") and not edits.matches(doc, current["changes"]):
+                if current["status"] == "ready":
+                    event(current, "conflict")
+                    put(db, current)
+            if op == "feedback":
+                require(current and current["id"] == data["id"] and current["mode"] == "revise"
+                        and current["status"] == "ready", "The proposal changed. Check its current text.")
+                prompt = data["prompt"].strip()
+                require(0 < len(prompt) <= 12000, "Write a follow-up question or instruction.")
+                ctx = edits.feedback_context(current, prompt)
+                current.setdefault("originalProposal", current["proposal"])
+                current.setdefault("discussion", []).append(dict(instruction=prompt, before=current["proposal"],
+                                                              modelContext=ctx, at=time.time()))
+                current.update(reviewing=uid(), manual=True)
+                event(current, "working")
+                put(db, current)
+                return dict(rev=rev, run=current)
             if op == "attach":
                 return dict(rev=rev, run=current, sources=refs)
             if op == "save":
-                return dict(rev=rev, run=current)
+                return dict(rev=rev, run=current, outcomes=[r for r in previous_runs
+                    if r.get("outcomes") and r["outcomes"][-1]["revision"] == rev])
             if op in ("start", "queue"):
                 require(op == "queue" or not current, "Finish the open request first.")
                 shortcut = data.get("shortcut")
@@ -345,6 +460,28 @@ class Store:
             require(op in ("accept", "reject", "cancel"), "Unknown action. Restart Folio to load the latest version.")
             require(current and current["id"] == data["id"], "Request is closed.")
             r = current
+            if r.get("reviewing"):
+                require(op == "cancel", "Wait for the discussion to finish.")
+                token = r["reviewing"]
+                finish_feedback(r, error="Discussion stopped.")
+                put(db, r)
+                return dict(rev=rev, run=r, stopKey=token)
+            if op in ("accept", "reject") and data.get("reason"):
+                require(isinstance(data["reason"], str) and len(data["reason"]) <= 2000, "Shorten the reason.")
+                r["reason"] = data["reason"]
+            if op == "accept" and r.get("changes"):
+                require(not data.get("automatic") and r["status"] == "ready" and edits.matches(doc, r["changes"]),
+                        "The document changed. Review the current version.")
+                try:
+                    updated = edits.apply(doc, r["changes"], data["selected"])
+                except ValueError:
+                    raise Invalid("Choose edits that leave a document.") from None
+                validate(updated)
+                r["selected"] = data["selected"]
+                event(r, "accepted" if len(r["selected"]) == len(r["changes"]) else "adjusted")
+                r["revision"] = rev = revision(db, updated, r["adapter"], "Applied document edits", r["id"])
+                put(db, r)
+                return dict(rev=rev, run=r)
             if op == "accept":
                 if r["status"] == "conflict":
                     return dict(rev=rev, run=r)
@@ -388,6 +525,14 @@ class Store:
         with self.transaction() as db:
             run = get_run(db, key)
             require(run["status"] == "working", "Request is closed.")
+            if name == "mark_edit_scope":
+                require(run["mode"] in ("command", "document") and isinstance(args, dict)
+                        and set(args) == {"blocks"} and isinstance(args["blocks"], list), "Invalid editing scope.")
+                seen = edits.supplied(run, original(db, run))
+                require(all(type(n) is int and n in seen for n in args["blocks"]), "Read complete blocks first.")
+                run["focus"] = [seen[n]["id"] for n in args["blocks"]]
+                put(db, run)
+                return {"marked": args["blocks"]}
             reads = run.setdefault("reads", [])
             try:
                 result = tools.read(run, name, args, original(db, run), db, self.root)
@@ -474,23 +619,35 @@ class Store:
             run = get_run(db, key)
             require(run["status"] == "working" and run["mode"] != "revise", "No active file request.")
             require(isinstance(path, str) and len(path) <= 500 and
-                    Path(path).suffix.lower() in (".md", ".markdown", ".txt", ".csv", ".tsv") and
+                    Path(path).suffix.lower() in (".md", ".markdown", ".txt", ".csv", ".tsv", ".svg") and
                     Path(path).name.casefold() not in ("agents.md", "agents.override.md", "skill.md"),
-                    "Choose a project-relative Markdown, text, CSV or TSV filename.")
+                    "Choose a project-relative Markdown, text, CSV, TSV or SVG filename.")
             require(len(run.get("files", [])) < 20, "File limit reached for this turn.")
-            source = library.save_file(db, self.root, Path(path).name, project.kind(path), text,
-                                       run=run["id"], path=path)
-            file = dict(path=source["path"], title=Path(source["path"]).name, kind=source["kind"],
-                        source=source["id"])
+            if path.lower().endswith(".svg"):
+                require(isinstance(text, str) and len(text) <= 500000, "Use a smaller SVG.")
+                actual = media.save(self.root, path, text.encode())
+                file = dict(path=actual, title=Path(actual).name, kind="svg")
+            else:
+                source = library.save_file(db, self.root, Path(path).name, project.kind(path), text,
+                                           run=run["id"], path=path)
+                file = dict(path=source["path"], title=Path(source["path"]).name, kind=source["kind"],
+                            source=source["id"])
             run.setdefault("files", []).append(file)
             run["activity"] = "file"
             put(db, run)
             return file["path"]
 
-    def update(self, key, *, result=None, error=None, metadata=None):
+    def update(self, key, *, result=None, error=None, metadata=None, feedback=None):
         with self.transaction() as db:
             r = get_run(db, key)
-            if r["status"] != "working":
+            if r["status"] != "working" or feedback != r.get("reviewing"):
+                return
+            if feedback:
+                if metadata:
+                    r["discussion"][-1].update({k: v for k, v in metadata.items() if k in ("thread", "turn", "model")})
+                else:
+                    finish_feedback(r, result, error)
+                put(db, r)
                 return
             if metadata:
                 r.update({k: v for k, v in metadata.items() if k in ("thread", "turn", "model", "activity", "commentary")})
@@ -505,6 +662,15 @@ class Store:
                 event(r, "failed")
                 r["error"] = error
             elif result is not None:
+                if r["mode"] == "document":
+                    try:
+                        changes = edits.proposal(r, original(db, r), result)
+                    except ValueError:
+                        raise Invalid("Invalid document edits or an unread target.") from None
+                    r.update(answer=result["answer"], changes=changes, manual=True)
+                    event(r, "answered" if not changes else "ready" if edits.matches(head(db)[1], changes) else "conflict")
+                    put(db, r)
+                    return
                 if r["mode"] == "command":
                     result = self._resolve_command(db, r, result)
                     if result is None:

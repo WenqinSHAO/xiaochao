@@ -1,10 +1,15 @@
+import { image, picture } from "./media";
 import type { Block } from "./editor";
 import { $, button } from "./ui";
 
 export type Project = { name: string; token: string; root: string };
 type Choices = { choices: { name: string; title: string }[]; folder: string };
 
-function download(doc: Block[], html: boolean) {
+async function download(
+  doc: Block[],
+  html: boolean,
+  request: (path: string, data: object) => Promise<any>,
+) {
   const blocks = doc.filter(
     (b) => ["h1", "h2", "p", "number", "bullet"].includes(b.kind) && b.text.trim(),
   );
@@ -13,6 +18,14 @@ function download(doc: Block[], html: boolean) {
   const lines: string[] = [];
   let list: HTMLElement | null = null;
   for (const { kind, text } of blocks) {
+    const ref = kind === "p" && picture(text);
+    if (ref) {
+      list = null;
+      if (html) article.append(await image(ref.path, ref.alt, request));
+      if (lines.length) lines.push("");
+      lines.push(text);
+      continue;
+    }
     const tag = kind === "bullet" ? "ul" : kind === "number" ? "ol" : "";
     if (!tag) list = null;
     else if (!list || (list as HTMLElement).localName !== tag) {
@@ -47,7 +60,7 @@ function download(doc: Block[], html: boolean) {
   const content = html
     ? '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
       heading.outerHTML +
-      "<style>article{max-width:42em;margin:4em auto;padding:0 1em;font:18px/1.65 Georgia,serif;overflow-wrap:anywhere}</style></head><body>" +
+      "<style>img{max-width:100%}article{max-width:42em;margin:4em auto;padding:0 1em;font:18px/1.65 Georgia,serif;overflow-wrap:anywhere}</style></head><body>" +
       article.outerHTML +
       "</body></html>"
     : lines.join("\n") + "\n";
@@ -116,6 +129,9 @@ export function projects(
     e.preventDefault();
     void open(input.value.trim(), true);
   };
-  $("#export-md").onclick = () => download(doc(), false);
-  $("#export-html").onclick = () => download(doc(), true);
+  $("#export-md").onclick = () => download(doc(), false, request);
+  $("#export-html").onclick = () =>
+    download(doc(), true, request).catch((e) => {
+      error.textContent = e.message;
+    });
 }

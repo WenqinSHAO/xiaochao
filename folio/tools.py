@@ -36,7 +36,13 @@ SOURCE = tool("read_source", "Read around a saved excerpt by one-based source nu
 
 
 def readers(run):
+    if run.get("reviewing"):
+        return []
     specs = []
+    if run["mode"] in ("command", "document"):
+        mark = tool("mark_edit_scope", "Highlight intended edit targets in the editor. Advisory only.", blocks="array")
+        mark["inputSchema"]["properties"]["blocks"]["items"] = {"type": "integer"}
+        specs.append(mark)
     if run.get("document") or run["context"].get("coverage") == "partial":
         specs.extend(MANUSCRIPT)
     if run.get("sources"):

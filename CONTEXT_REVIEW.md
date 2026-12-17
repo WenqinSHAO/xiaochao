@@ -1,16 +1,38 @@
-# What an @ command should see
+# How Folio assembles context
 
-Design recommendation for `63cfa74`. The same rules should apply to `@now` and `@todo`. Timing is the only choice a writer needs to make.
+## Current behavior · 17 December 2026
 
-**Send the complete public draft when it fits comfortably. For longer drafts, send a coherent local passage, a document outline and a way to read more.** Preserve document structure in both cases. Keep private notes, unrelated conversations and pending suggestions out. A deliberately submitted note supplies the instruction.
+An inline command expresses timing and intent. Its position helps resolve phrases such as “above” and “here”. A queued task keeps the revision captured when written. [The context builder](folio/context.py) and [request assembly](folio/store.py) keep block IDs local for numbered requests and resolve references against the saved revision.
+
+### Inline commands and Document mode
+
+1. **Number the public manuscript.** Count nonempty publication blocks, including headings and list items, starting at one. Preserve order and kind. A paragraph looks like `{"n":2,"kind":"p","text":"At six…"}`. Place a distinct `here` marker at the command. Include the number of preceding blocks, total count, heading path and first H1 number when present.
+2. **Fit the draft.** Send all public blocks when their serialized array fits 12,000 characters. For a longer draft, include a sampled outline of up to 16 headings, passages on either side, the heading path, title, nearby blocks, up to three wording matches and the opening as space permits. Mark clipped blocks with their offset and full length. The budget covers manuscript selection. Instructions, exchanges, notes and linked excerpts add to the total.
+3. **Let Codex look further.** On partial drafts the agent can page through headings, search literal text and read passages from the original revision. Search and outline return up to 20 previews per page. A passage read can include neighbors and a continuation offset. Only complete supplied blocks or complete passage reads qualify as numbered targets. The former two-lookup limit is gone. Folio bounds individual responses and stops turns after 30 minutes or five minutes of inactivity.
+4. **Keep the review scope explicit.** An inline request can propose one edit. Assistant Document uses the same packing logic starting at the end of the draft, without a command marker. It always has manuscript navigation and can propose several changes, including inserts at target zero for an empty document. A `mark_edit_scope` call can highlight intended targets before drafting. It grants no additional access.
+
+### Other context choices
+
+- **Assistant Discuss and Revise** can include an attached block, the first outline page and further manuscript reads when draft access is enabled. Revise stays bound to its chosen block. A detached question can be sent without manuscript context.
+- **Draft & recent chat** supplies up to three eligible Assistant discussions, each limited to 1,000 characters of instruction and 3,000 of answer. **Notes & tasks** adds nonempty manuscript notes with position, status and any deferred task text. With notes disabled, previous discussions that shared notes are excluded. Supplying a task as context leaves its queue status alone.
+- **Reply** on an inline answer uses a fresh snapshot and up to three earlier exchanges on that command. **Discuss** on a pending edit uses [a focused follow-up](folio/edits.py) with the original request, operation, base text, current suggestion, any attached excerpts and up to four previous follow-ups. That turn has no Folio navigation or file tools.
+- **Source references** include the selected passages and table headers where available. Codex can inspect their saved surroundings. Named paths, a single close filename suggestion and files created during the turn permit scoped project reads. Wider listing and search require **Project files**. See [the tool definitions](folio/tools.py) and [access controls](README.md#choosing-context).
+
+### Inspecting the result
+
+[The inspector](web/context.ts) shows supplied inline passages, the command position, gaps, clipped text and later reads. Expand the raw request to see Folio’s instructions, input and schema. Proposal follow-ups have separate context links. These records show what Folio supplied and what tools returned. They cannot establish what the model attended to.
+
+## Earlier live check
+
+In a 240-paragraph test the initial excerpts omitted the earliest of four matching passages. Codex searched for “violinist”, requested block 40 and returned a manual revision of that block. The test verified that the draft remained unchanged. Literal search can still miss indirect references. The [architecture review](ARCHITECTURE_REVIEW.md) records comparative measurements.
 
 ## Baseline at 63cfa74
 
-[Folio’s picker](folio/context.py) sends up to eight complete blocks within 12,000 characters, plus up to 40 previews of 80 characters. Heading previews come first. Codex can request one indexed block and its neighbors. [The store](folio/store.py) retrieves these from the original revision and records both requests. Only complete blocks can become proposal targets.
+The original picker sent up to eight complete blocks within 12,000 characters, plus up to 40 previews of 80 characters. Heading previews came first. Codex could request one indexed block and its neighbors. Folio retrieved these from the original revision and recorded both requests.
 
 I tested the picker locally with “propose some alternative titles”. The samples used 36-character IDs. The compact alternative used JSON with the instruction, command position and numbered blocks containing kind and text. Counts are input characters, excluding developer instructions and response schema. These measure packing overhead. Token cost and response quality need separate tests.
 
-| Draft | Current input | Compact whole draft | Observation |
+| Draft | Baseline input | Compact whole draft | Observation |
 | --- | ---: | ---: | --- |
 | Bilingual ferry fixture, 6 public blocks | 1,116 | 671 | Both contain the entire public text. |
 | 24 short blocks, 1,232 characters of prose and headings | 2,690 | 2,025 | All 19 previews already contained the complete text. Only five blocks were eligible for edits. |
@@ -19,18 +41,3 @@ Two other probes exposed limits that shortening IDs alone cannot fix.
 
 - In a 240-block sample with a heading every five blocks and the command at the end, headings occupied all 40 previews. “Who witnessed the incident?” could never reach block 40, “The only witness was a violinist.” Even counting every possible lookup and its neighbors, only 126 blocks were reachable. “Find the violinist” surfaced it immediately through exact word matching.
 - A single 12,001-character paragraph disappeared from both the supplied blocks and the index. A writer asking about the line immediately above could unknowingly get an answer about a different passage.
-
-## Design decisions
-
-1. **Keep the structure lightweight.** Send ordered blocks such as `{"n":2,"kind":"p","text":"At six…"}`, with the command placed after block 3 and a distinct `here` insertion anchor. Keep heading levels, list kinds and paragraph boundaries. Bare prose loses useful distinctions. HTML and editor internals add noise. Treat manuscript text as data. Resolve short references through the immutable revision’s ID map, never through the current position in the editor.
-2. **Choose scope by size.** Start by testing the existing 12,000-character allowance against the serialized manuscript portion, including structure. Reserve space separately for the instruction, follow-up, schema and answer. For larger documents, prioritize the title, heading path, contiguous text on both sides and explicit references. Mark gaps and partial blocks. Include an excerpt of an oversized neighbor, labelled read-only. For document-wide questions such as titles, include opening and closing passages and representative sections. Tell the agent when coverage is partial.
-3. **Let Codex navigate a long draft.** Extend the existing structured read request with a paged outline, text search across public blocks, and reading a range or section. Keep all reads tied to the same revision. Return numbered excerpts with surrounding headings. Allow a small bounded number of reads so search can lead to reading the passage. Show each lookup, cap returned text and stop on cancellation. Measure extra calls and latency before adding more infrastructure. A search miss is weak evidence for a claim about the whole manuscript.
-4. **Separate reading from approval.** Preserve the one-target rule, server-side ID and base checks, manual review of changes to existing text and the existing narrow insertion countdown. Previews and search results can inform an answer. Require the complete original block before offering a replacement.
-
-## What the writer should see
-
-[View context](web/context.ts) should open on a readable snapshot with the title, section headings, the command in place, visible gaps and labels for previews and additional reads. Keep the exact request, instructions and schema expandable. Distinguish what Folio supplied from what the model may have used.
-
-## Implementation check
-
-The new inspector renders the supplied blocks with the command in place and keeps raw requests expandable. On the 240-paragraph live test, the initial excerpts omitted the earliest of four matching passages. Codex searched for “violinist”, requested block 40 and returned a manual revision of that block. The test verified that the document remained unchanged. The two-lookup limit and literal search bound cost and can miss indirect references. The 12,000-character initial block budget is a starting point for use on real drafts.

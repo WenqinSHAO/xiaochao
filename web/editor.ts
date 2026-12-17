@@ -15,6 +15,12 @@ import {
 import { $, el, button } from "./ui";
 
 export type Block = { kind: string; id: string; text: string };
+export type Edit = {
+  operation: "replace" | "insert" | "delete";
+  number: number;
+  base: Block | null;
+  after: Block | null;
+};
 export type Shortcut = {
   kind: "now" | "todo";
   commandId: string;
@@ -411,12 +417,47 @@ export function editor(
     view.dispatch(tr.setMeta("action", "Accepted"));
     view.dispatch(closeHistory(view.state.tr));
   }
-  function insertAfter(id: string, newId: string, text: string, kind: "p" | "note" = "p") {
+  function insertAfter(
+    id: string,
+    newId: string,
+    text: string,
+    kind: "p" | "note" = "p",
+    action = kind === "note" ? "Edited" : "Accepted",
+  ) {
     const pos = locate(id);
     if (pos < 0 || locate(newId) >= 0) throw Error("Invalid insertion point");
     const tr = closeHistory(view.state.tr);
     tr.insert(pos + tr.doc.nodeAt(pos)!.nodeSize, make({ id: newId, kind, text }));
-    view.dispatch(tr.setMeta("action", kind === "note" ? "Edited" : "Accepted"));
+    view.dispatch(tr.setMeta("action", action));
+    view.dispatch(closeHistory(view.state.tr));
+  }
+  function applyEdits(changes: Edit[]) {
+    const tr = closeHistory(view.state.tr);
+    const groups = new Map<number, Edit[]>();
+    for (const c of changes) {
+      const pos = c.base ? locate(c.base.id) : -1;
+      if (c.base && pos < 0) throw Error("Target missing");
+      const list = groups.get(pos) || [];
+      list.push(c);
+      groups.set(pos, list);
+    }
+    // Merge a leading insertion with a first-block deletion. Otherwise deleting the
+    // last remaining block makes ProseMirror synthesize a paragraph the server lacks.
+    const first = groups.get(0);
+    const prefix = groups.get(-1);
+    const prepend = prefix && first?.some((c) => c.operation === "delete");
+    if (prepend) groups.delete(-1);
+    // Work backwards so all original offsets remain valid. One history step, even for an outline.
+    for (const [pos, list] of [...groups].sort(([a], [b]) => b - a)) {
+      const old = pos < 0 ? null : tr.doc.nodeAt(pos)!;
+      const change = list.find((c) => c.operation !== "insert");
+      const content = list.filter((c) => c.operation === "insert").map((c) => make(c.after!));
+      if (change?.after) content.unshift(make(change.after));
+      if (pos === 0 && prepend) content.unshift(...prefix!.map((c) => make(c.after!)));
+      const end = old ? pos + old.nodeSize : 0;
+      tr.replaceWith(change ? pos : end, end, content);
+    }
+    view.dispatch(tr.setMeta("action", "Accepted"));
     view.dispatch(closeHistory(view.state.tr));
   }
   function removeNote(id: string) {
@@ -457,5 +498,16 @@ export function editor(
   document
     .querySelectorAll<HTMLElement>("button[data-kind]")
     .forEach((b) => (b.onclick = () => toggle(b.dataset.kind!)));
-  return { get, current, refresh, replace, insertAfter, removeNote, jump, toolbar, view };
+  return {
+    get,
+    current,
+    refresh,
+    replace,
+    applyEdits,
+    insertAfter,
+    removeNote,
+    jump,
+    toolbar,
+    view,
+  };
 }

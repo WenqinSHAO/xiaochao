@@ -1485,3 +1485,126 @@ del {
   grid-column: 1 / -1;
   color: var(--rust);
 }
+#modes {
+  flex-wrap: wrap;
+}
+#modes button {
+  padding: 5px 7px;
+}
+.resolved-edit {
+  font-size: 13px;
+  margin: 4px 0;
+}
+.ProseMirror [data-kind="note"].command-note.resolved {
+  font-size: 14px;
+  padding: 5px 10px;
+  color: var(--sub);
+  background: var(--pale);
+}
+.ProseMirror [data-kind="note"].command-note.resolved:not(:has(+ .note-tools details[open])) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ProseMirror .command-note.resolved::before {
+  display: inline;
+  margin-right: 8px;
+}
+.proposal-turn,
+.change-card {
+  border-left: 2px solid var(--line);
+  margin: 10px 0;
+  padding: 6px 12px;
+  font:
+    14px/1.5 system-ui,
+    sans-serif;
+  overflow-wrap: anywhere;
+}
+.proposal-turn blockquote,
+.resolved-edit blockquote {
+  margin: 6px 0;
+  white-space: pre-wrap;
+}
+.change-card label {
+  text-transform: capitalize;
+  cursor: pointer;
+}
+.change-card button {
+  display: inline-flex;
+  font-size: 12px;
+  color: var(--rust);
+}
+.change-card del,
+.change-card ins,
+#timeline ins,
+#timeline del {
+  display: block;
+  padding: 4px 0;
+}
+.change-card ins {
+  color: #315e42;
+  text-decoration: none;
+}
+.change-card del {
+  color: var(--sub);
+}
+.decision-reason {
+  margin: 6px 0;
+}
+.decision-reason textarea {
+  width: 100%;
+  padding: 6px;
+  border: 1px solid var(--line);
+}
+#timeline button,
+.proposal-turn button {
+  font-size: 13px;
+  color: var(--rust);
+}
+#timeline details {
+  overflow-wrap: anywhere;
+}
+.picture {
+  margin: 0.3em 0 1em;
+  width: 100%;
+  color: var(--sub);
+  font: 14px/1.5 system-ui;
+}
+.picture img {
+  display: block;
+  max-width: 100%;
+  max-height: 72vh;
+  margin: auto;
+}
+.ProseMirror .image-reference {
+  font:
+    13px/1.55 ui-monospace,
+    monospace;
+  color: var(--sub);
+  margin-bottom: 0.2em;
+}
+@container (max-width: 430px) {
+  #tools .divider {
+    display: none;
+  }
+  #tools button {
+    padding-inline: 3px;
+  }
+}
+
+.answer-thread summary,
+.resolved-edit summary {
+  cursor: pointer;
+  color: var(--rust);
+  font-size: 13px;
+}
+.note-tools:has(.resolved-edit:not([open])),
+.note-tools:has(.answer-thread:not([open])) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.note-tools:has(.resolved-edit:not([open])) .note-actions {
+  margin-left: auto;
+}

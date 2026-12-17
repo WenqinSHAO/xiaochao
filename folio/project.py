@@ -1,4 +1,4 @@
-"""Filesystem project. Only open regular text files below the selected directory."""
+"""Filesystem project. Only open allowed regular files below the selected directory."""
 from difflib import get_close_matches
 import hashlib
 import os
@@ -81,10 +81,10 @@ def path_hint(root, instruction):
 
 
 @contextmanager
-def parent(root, relative, create=False):
+def parent(root, relative, create=False, *, extensions=KINDS):
     check(isinstance(relative, str), "Choose a project file.")
     parts = relative.split("/")
-    check(all(component(p) for p in parts) and kind(relative), "Use a relative text file path in the project.")
+    check(all(component(p) for p in parts) and Path(relative).suffix.lower() in extensions, "Use a supported relative file path in the project.")
     try:
         fd = os.open(root, DIRECTORY)
         try:
@@ -104,8 +104,8 @@ def parent(root, relative, create=False):
         raise LibraryError("Cannot access this project file. Check its location and permissions.") from exc
 
 
-def bytes_of(root, relative):
-    with parent(root, relative) as (fd, name):
+def bytes_of(root, relative, *, extensions=KINDS):
+    with parent(root, relative, extensions=extensions) as (fd, name):
         handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
         with os.fdopen(handle, "rb") as stream:
             info = os.fstat(handle)
@@ -133,7 +133,11 @@ def write(root, relative, text):
     check(not relative.casefold().endswith(".folio.md"), "This filename is reserved for annotations.")
     check(isinstance(text, str) and text.strip() and len(text) <= 500000 and "\x00" not in text,
           "Use nonempty text up to 500,000 characters.")
-    with parent(root, relative, create=True) as (fd, name):
+    return write_bytes(root, relative, text.encode(), extensions=KINDS)
+
+
+def write_bytes(root, relative, data, *, extensions):
+    with parent(root, relative, create=True, extensions=extensions) as (fd, name):
         stem, suffix = os.path.splitext(name)
         for i in range(1, 1001):
             candidate = name if i == 1 else f"{stem} ({i}){suffix}"
@@ -143,6 +147,6 @@ def write(root, relative, text):
             except FileExistsError:
                 continue
             with os.fdopen(handle, "wb") as stream:
-                stream.write(text.encode())
+                stream.write(data)
             return str(Path(relative).with_name(candidate))
     raise LibraryError("Choose a different filename.")

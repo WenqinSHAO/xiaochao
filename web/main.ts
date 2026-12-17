@@ -1,9 +1,10 @@
+import { picture, image, upload, reference } from "./media";
 import { projects, Project } from "./projects";
 import { workspace, Pin, Attachment } from "./workspace";
 import { Node } from "prosemirror-model";
 import { Decoration } from "prosemirror-view";
 import { diffWordsWithSpace } from "diff";
-import { editor, Block, Shortcut, parseShortcut } from "./editor";
+import { editor, Block, Edit, Shortcut, parseShortcut } from "./editor";
 import {
   inspectContext,
   ModelContext,
@@ -17,9 +18,13 @@ import {
 } from "./context";
 import { $, el, button, details, icon } from "./ui";
 
-type Mode = "discuss" | "revise";
+type Mode = "discuss" | "revise" | "document";
 type RevisionTarget = { mode: "revise"; target: string; base: Block };
-type Discussion = { mode: "discuss" | "command"; target: string | null; base: Block | null };
+type Discussion = {
+  mode: "discuss" | "command" | "document";
+  target: string | null;
+  base: Block | null;
+};
 type Run = (RevisionTarget | Discussion) & {
   id: string;
   baseRev: number;
@@ -43,6 +48,22 @@ type Run = (RevisionTarget | Discussion) & {
   insertId?: string;
   automatic?: boolean;
   proposal?: string;
+  focus?: string[];
+  changes?: Edit[];
+  selected?: number[];
+  reviewing?: string;
+  originalProposal?: string;
+  discussion?: {
+    instruction: string;
+    before: string;
+    answer?: string;
+    error?: string;
+    proposal?: string;
+    modelContext: ModelContext;
+  }[];
+  undone?: boolean;
+  outcomes?: { action: string; revision: number }[];
+  reason?: string;
   answer?: string;
   files?: { path?: string }[];
   error?: string;
@@ -56,11 +77,9 @@ type Run = (RevisionTarget | Discussion) & {
   events: { status: string; at: number }[];
 };
 type Revision = {
+  delta: { id: string; before?: Block; after?: Block }[];
   id: number;
-  parent: number;
-  doc: Block[];
   action: string;
-  actor: string;
   at: number;
 };
 type State = {
@@ -73,12 +92,17 @@ type State = {
   history: Revision[];
   sourceNotes: Record<string, Pin[]>;
 };
-type Response = { sources?: Pin[]; rev: number; run?: Run; duplicate?: boolean };
+type Response = { outcomes?: Run[]; sources?: Pin[]; rev: number; run?: Run; duplicate?: boolean };
+const includeNotes = $<HTMLInputElement>("#include-notes");
 const draftAccess = $<HTMLInputElement>("#document-access"),
   projectAccess = $<HTMLInputElement>("#project-access"),
   explore = $<HTMLInputElement>("#explore");
 function access() {
-  return { document: draftAccess.checked, projectAccess: projectAccess.checked };
+  return {
+    document: draftAccess.checked || mode === "document",
+    notes: includeNotes.checked,
+    projectAccess: projectAccess.checked,
+  };
 }
 const prompt = $<HTMLTextAreaElement>("#prompt"),
   panel = $("#panel"),
@@ -104,6 +128,12 @@ const statusName = (s: string) =>
     failed: "Failed",
     interrupted: "Interrupted",
   })[s] || s;
+function outcome(r: Run) {
+  if (r.undone) return "Undone";
+  if (r.automatic) return "Inserted after countdown";
+  if (r.selected && r.changes) return "Applied " + r.selected.length + " of " + r.changes.length;
+  return statusName(r.status);
+}
 let side: ReturnType<typeof workspace>;
 const sourceNotes = new Map<string, Pin[]>();
 function updateReader() {
@@ -124,6 +154,29 @@ let touched = "",
   serial = Promise.resolve(),
   pollTimer = 0;
 let draft: string | undefined;
+const reasons = new Map<string, string>();
+const choices = new Map<string, Set<number>>();
+const collapsedAnswers = new Set<string>();
+function reasonBox(r: Run) {
+  const box = document.createElement("details");
+  box.className = "decision-reason";
+  const entry = document.createElement("textarea");
+  entry.placeholder = "What influenced your decision?";
+  entry.setAttribute("aria-label", "Decision note");
+  entry.maxLength = 2000;
+  entry.value = reasons.get(r.id) ?? "";
+  entry.oninput = () => {
+    reasons.set(r.id, entry.value);
+  };
+  box.append(el("summary", "Add a reason"), entry);
+  box.ontoggle = () => {
+    if (box.open && r.id === autoId) {
+      stopInsertion();
+      $(".insert-clock")?.remove();
+    }
+  };
+  return box;
+}
 let targetMissing = false;
 let commandVersion = 0;
 let detached = false;
@@ -146,8 +199,9 @@ function alertUser(message = "") {
 }
 let projectToken = "";
 class Rejected extends Error {}
-async function request(path: string, data?: object) {
+async function request(path: string, data?: object, runId?: string) {
   const headers = new Headers();
+  if (runId) headers.set("X-Folio-Run", runId);
   if (projectToken) headers.set("X-Folio-Project", projectToken);
   if (data) headers.set("Content-Type", "application/json");
   const res = await fetch(path, {
@@ -172,7 +226,7 @@ const words = new Intl.Segmenter(undefined, { granularity: "word" });
 function updateCount() {
   const text = ed
     .get()
-    .filter((b) => b.kind !== "note")
+    .filter((b) => b.kind !== "note" && !(b.kind === "p" && picture(b.text)))
     .map((b) => b.text)
     .join(" ");
   let count = 0;
@@ -257,7 +311,7 @@ function change(command: { op: string; [key: string]: unknown }, snapshot = ed.g
         // the version-checked save, never a turn or an optimistic acceptance.
         if (
           !(error instanceof Rejected) ||
-          !(command.shortcut || ["run-task", "dismiss", "attach"].includes(command.op))
+          !(command.shortcut || ["run-task", "dismiss", "attach", "feedback"].includes(command.op))
         )
           throw error;
         response = await request("/change", { ...input, op: "save" });
@@ -273,6 +327,11 @@ function change(command: { op: string; [key: string]: unknown }, snapshot = ed.g
       if (command.op === "attach" && response.sources)
         sourceNotes.set(String(command.commandId), response.sources);
       rev = response.rev;
+      for (const updated of response.outcomes || []) {
+        const index = runs.findIndex((r) => r.id === updated.id);
+        if (index >= 0) runs[index] = updated;
+      }
+      if (response.outcomes?.length) render();
       const r = response.run;
       if (command.op === "accept" && r?.status !== "accepted" && r?.status !== "adjusted")
         throw Error("Acceptance could not be confirmed. Reload to compare the saved text.");
@@ -326,13 +385,18 @@ function showResult(r: Run) {
   if (!busy) advanceBatch(r);
 }
 function advanceBatch(r: Run) {
-  if (batch[0] !== r.id || active(r)) return;
-  if (["answered", "accepted", "adjusted", "rejected"].includes(r.status)) batch.shift();
-  else batch = [];
-  if (batch.length) void runTask(batch[0]);
+  if (active(r) || current() || failed || busy) return;
+  if (r.status === "cancelled" || r.status === "failed") {
+    batch = [];
+    return;
+  }
+  batch = batch.filter((id) => queued().some((task) => task.id === id));
+  const next = batch[0] || queued().find((task) => task.shortcut === "now")?.id;
+  if (next) void runTask(next);
 }
 
 function latestAction(r: Run) {
+  if (r.reviewing) return "Considering your follow-up…";
   const read = r.reads?.at(-1),
     web = r.webSearches?.at(-1);
   switch (r.activity) {
@@ -378,7 +442,7 @@ function updateProgress(status: HTMLElement, r: Run) {
     latest.title = label;
   }
   const issue = status.querySelector<HTMLElement>(".run-warning")!;
-  const failure = r.toolFailures?.at(-1);
+  const failure = !r.reviewing && r.toolFailures?.at(-1);
   issue.hidden = !failure;
   if (failure) issue.textContent = describeFailure(failure);
 }
@@ -393,7 +457,7 @@ function poll() {
       return;
     }
     try {
-      const data: State = await request("/state");
+      const data: Pick<State, "runs"> = await request("/state", undefined, r.id);
       saved();
       const next = data.runs.find((a) => a.id === r.id);
       if (current() !== r || busy || ed.view.composing) {
@@ -406,7 +470,9 @@ function poll() {
         return;
       }
       if (next) {
+        const focusChanged = JSON.stringify(r.focus) !== JSON.stringify(next.focus);
         Object.assign(r, next);
+        if (focusChanged) ed.refresh();
         const status = $(".run-progress");
         if (status) updateProgress(status, next);
       }
@@ -432,12 +498,19 @@ function openPanel(show: boolean, history = false) {
   if (show && !historyOpen) log.scrollTop = log.scrollHeight;
 }
 function attachment(b: Block | undefined) {
-  if (!b || b.kind === "note" || (mode === "discuss" && (detached || !b.text))) return null;
+  if (
+    mode === "document" ||
+    !b ||
+    b.kind === "note" ||
+    (mode === "discuss" && (detached || !b.text))
+  )
+    return null;
   return b;
 }
 function setDetached(value: boolean) {
   detached = value;
   draftAccess.checked = !value;
+  if (value) includeNotes.checked = false;
   if (value) explore.checked = projectAccess.checked = false;
   ed.refresh();
   $("#excerpt").hidden = true;
@@ -462,12 +535,16 @@ function compose() {
   $("#compose").hidden = historyOpen || !!r;
   $<HTMLButtonElement>("#revise").disabled = !ok || !!r || busy;
   $("#revise span").textContent = empty ? "Draft" : "Revise";
-  $("#discuss").setAttribute("aria-pressed", String(!revise));
+  $("#discuss").setAttribute("aria-pressed", String(mode === "discuss"));
+  $("#whole-draft").setAttribute("aria-pressed", String(mode === "document"));
+  draftAccess.disabled = mode === "document";
+  includeNotes.disabled = !draftAccess.checked;
+  if (includeNotes.disabled) includeNotes.checked = false;
   $("#rewrite").setAttribute("aria-pressed", String(revise));
   const passage = attachment(b);
   $("#attachment").hidden = !passage && !revise;
   $("#remove-context").hidden = revise || !passage;
-  $("#attach").hidden = revise || !!passage || !ok || empty;
+  $("#attach").hidden = mode === "document" || revise || !!passage || !ok || empty;
   if (!passage) $("#excerpt").hidden = true;
   $("#context").setAttribute("aria-expanded", String(!$("#excerpt").hidden));
   const excerpt = passage ? before(passage) : revise ? "Choose a manuscript paragraph" : "";
@@ -483,21 +560,28 @@ function compose() {
   $<HTMLButtonElement>("#preview-context").disabled = busy || (revise && !passage);
   $("#context").textContent = excerpt;
   $("#excerpt").textContent = excerpt;
-  $("#hint").textContent = revise
-    ? empty
-      ? "Draft in empty block"
-      : "Replace this paragraph"
-    : "Discuss only · no edits";
-  prompt.placeholder = revise
-    ? "How should this read?"
-    : passage
-      ? "Ask about this paragraph…"
-      : "Ask a question…";
+  $("#hint").textContent =
+    mode === "document"
+      ? "Review edits across the draft"
+      : revise
+        ? empty
+          ? "Draft in empty block"
+          : "Replace this paragraph"
+        : "Discuss only · no edits";
+  prompt.placeholder =
+    mode === "document"
+      ? "Draft an outline or revise several sections…"
+      : revise
+        ? "How should this read?"
+        : passage
+          ? "Ask about this paragraph…"
+          : "Ask a question…";
   $<HTMLButtonElement>("#send").disabled =
     (revise && !passage) || busy || !prompt.value.trim() || failed;
 }
 function setMode(m: Mode) {
   mode = m;
+  if (m === "document") draftAccess.checked = true;
   openPanel(true);
   prompt.focus();
 }
@@ -555,10 +639,22 @@ function armInsertion(id: string) {
     if (remaining <= 0) void decide(r, "accept", r.proposal, true);
   }, 250);
 }
-async function decide(r: Run, op: string, text?: string, automatic = false) {
+async function decide(r: Run, op: string, text?: string, automatic = false, selected?: number[]) {
   if (busy || failed || ed.view.composing || current()?.id !== r.id) return;
   const snapshot = ed.get();
-  if (op === "accept") {
+  if (op === "accept" && r.mode === "document" && r.changes) {
+    if (r.status !== "ready" || !selected?.length || automatic) return;
+    if (r.changes.some((c) => c.base && !same(block(c.base.id), c.base)))
+      return alertUser("A target changed. Review the current draft.");
+    const chosen = r.changes.filter((_, i) => selected.includes(i));
+    if (
+      chosen.filter((c) => c.operation === "delete").length === snapshot.length &&
+      !chosen.some((c) => c.operation === "insert")
+    )
+      return alertUser("Keep at least one block.");
+    busy = true;
+    ed.applyEdits(chosen);
+  } else if (op === "accept") {
     if (r.mode !== "revise" || (automatic && (r.manual || staleSupport(r)))) return;
     if (conflict(r) || !same(block(r.target), r.base)) return;
     if (!text?.trim() || /[\r\n]/.test(text) || text === r.base.text) {
@@ -574,12 +670,64 @@ async function decide(r: Run, op: string, text?: string, automatic = false) {
   if (op === "cancel") batch = [];
   alertUser();
   if (r.insertId) stopInsertion();
-  await change({ op, id: r.id, text, automatic }, snapshot);
+  await change({ op, id: r.id, text, automatic, selected, reason: reasons.get(r.id) }, snapshot);
+  if (op !== "cancel") {
+    reasons.delete(r.id);
+    choices.delete(r.id);
+  }
   busy = false;
   draft = undefined;
   render();
   const decided = runs.find((run) => run.id === r.id);
   if (decided) advanceBatch(decided);
+}
+function transcript(r: Run, container: HTMLElement) {
+  for (const turn of r.discussion || []) {
+    const row = el("div", "", "proposal-turn");
+    row.append(el("strong", turn.instruction), el("p", turn.answer || turn.error || "Working…"));
+    if (turn.proposal) row.append(el("blockquote", turn.proposal));
+    row.append(
+      button("View discussion context", () =>
+        inspectContext(turn.modelContext, "revise", r.adapter, r.baseRev),
+      ),
+    );
+    container.append(row);
+  }
+}
+function discussEdit(r: Run, area: HTMLElement) {
+  stopInsertion();
+  area.querySelector(".insert-clock")?.remove();
+  if (area.querySelector(".proposal-question")) return;
+  const box = el("div", "", "follow-up proposal-question");
+  const input = document.createElement("textarea");
+  input.placeholder = "Ask about this wording or suggest a change…";
+  input.setAttribute("aria-label", "Discuss suggestion");
+  input.maxLength = 12000;
+  const send = async () => {
+    if (!input.value.trim() || busy || failed || current()?.id !== r.id) return;
+    busy = true;
+    await change({ op: "feedback", id: r.id, prompt: input.value.trim() });
+    busy = false;
+    render();
+  };
+  input.onkeydown = (e) => {
+    if (e.isComposing) return;
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void send();
+    }
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      box.remove();
+    }
+  };
+  box.append(
+    input,
+    button("Send", send, true),
+    button("Close", () => box.remove()),
+  );
+  area.append(box);
+  input.focus();
 }
 function compare(r: Run & RevisionTarget, b: Block) {
   const area = el("div", "", "review");
@@ -613,6 +761,11 @@ function compare(r: Run & RevisionTarget, b: Block) {
     actions.append(button("Discard", () => decide(r, "reject")));
   } else {
     area.append(el("div", r.adapter + (r.insertId ? " · insert below" : " suggestion"), "label"));
+    if (r.discussion?.length) {
+      area.append(details("Original suggestion", r.originalProposal!));
+      transcript(r, area);
+      area.append(el("div", "Current suggestion", "label"));
+    }
     if (r.staleEvidence)
       area.append(el("p", "Supporting text changed. Review before inserting.", "meta"));
     if (draft === undefined) {
@@ -635,6 +788,8 @@ function compare(r: Run & RevisionTarget, b: Block) {
         diff.append(el(part.added ? "ins" : part.removed ? "del" : "span", part.value));
       }
       area.append(proposal);
+      const ref = picture(proposed);
+      if (ref) area.append(previewPicture(ref));
       if (!r.insertId) area.append(diff);
       if (r.insertId && autoId === r.id) {
         const clock = el("div", "", "insert-clock");
@@ -648,6 +803,7 @@ function compare(r: Run & RevisionTarget, b: Block) {
         area.append(clock);
       }
       actions.append(
+        button("Discuss", () => discussEdit(r, area)),
         button("Accept", () => decide(r, "accept", r.proposal), true),
         button("Edit", () => {
           stopInsertion();
@@ -673,6 +829,7 @@ function compare(r: Run & RevisionTarget, b: Block) {
         }),
       );
     }
+    area.append(reasonBox(r));
     actions.append(button("Reject", () => decide(r, "reject")));
   }
   area.append(actions);
@@ -751,20 +908,58 @@ function inlineNote(id: string, task: Run | undefined, targetExists: boolean, ac
     }
   }
   if (task) {
+    if (task.proposal && !active(task)) {
+      const record = details(
+        task.undone ? "Undone · show decision" : statusName(task.status) + " · show decision",
+        task.prompt,
+      );
+      record.className = "resolved-edit";
+      record.append(
+        el("p", "Original suggestion"),
+        el("blockquote", task.originalProposal || task.proposal),
+      );
+      transcript(task, record);
+      if (task.final) record.append(el("p", "Accepted wording"), el("blockquote", task.final));
+      if (task.reason) record.append(el("p", task.reason));
+      for (const outcome of task.outcomes || [])
+        record.append(el("small", outcome.action + " · r" + outcome.revision + " "));
+      area.append(record);
+    }
     if (task.deferred && task.status === "queued")
       area.append(el("div", task.deferred.text, "deferred-task"));
     if (task.parentId) {
-      const parent = runs.find((r) => r.id === task.parentId);
-      if (parent) area.append(details("Previous answer", parent.answer || ""));
+      const prior = el("details");
+      prior.append(el("summary", "Earlier exchanges"));
+      for (const earlier of runs) {
+        if (earlier.id === task.id) break;
+        if (earlier.commandId === task.commandId && earlier.answer)
+          prior.append(
+            el("strong", earlier.prompt),
+            el("p", earlier.answer),
+            savedContext(earlier),
+          );
+      }
+      area.append(prior);
       area.append(el("div", task.prompt, "follow-up-prompt"));
     }
     if (task.answer || task.error) {
       const reply = agentResponse(task, "inline-answer");
       reply.setAttribute("role", "status");
-      area.append(reply);
+      if (task.answer) {
+        const answer = document.createElement("details");
+        answer.className = "answer-thread";
+        answer.open = !collapsedAnswers.has(task.id);
+        answer.ontoggle = () => {
+          if (answer.open) collapsedAnswers.delete(task.id);
+          else collapsedAnswers.add(task.id);
+        };
+        answer.append(el("summary", "Answer"), reply);
+        area.append(answer);
+      } else area.append(reply);
       if (task.answer && !current())
         actions.append(
           button("Reply", () => {
+            area.querySelector("details.answer-thread")?.setAttribute("open", "");
             if (!area.querySelector(".follow-up")) area.append(followUp(task));
             area.querySelector("textarea")?.focus();
           }),
@@ -811,13 +1006,70 @@ function inlineNote(id: string, task: Run | undefined, targetExists: boolean, ac
   return area;
 }
 
+function placePicture(path: string, anchor = ed.current().id) {
+  if (!block(anchor) || failed || ed.view.composing)
+    return alertUser("Choose an insertion point and try again.");
+  const id = crypto.randomUUID();
+  ed.insertAfter(anchor, id, reference(path), "p", "Edited");
+  ed.jump(id, true);
+}
+function previewPicture(ref: { path: string; alt: string }) {
+  const figure = el("figure", "", "picture");
+  figure.contentEditable = "false";
+  image(ref.path, ref.alt, request)
+    .then((img) => figure.append(img))
+    .catch((e) => {
+      figure.textContent = e.message;
+    });
+  return figure;
+}
 function decorations(doc: Node) {
   const r = current(),
     out: Decoration[] = [];
+  if (r && r.mode !== "revise") {
+    const marked = new Set(r.focus ?? []);
+    const proposed = new Set(r.changes?.map((c) => c.base?.id) || []);
+    let preceding: string | undefined, near: string | undefined;
+    doc.forEach((n) => {
+      if (n.attrs.id === r.commandId) near = preceding;
+      if (n.attrs.kind !== "note" && n.textContent.trim()) preceding = n.attrs.id;
+    });
+    doc.forEach((n, pos) => {
+      const id = n.attrs.id;
+      const label =
+        r.status === "working"
+          ? marked.has(id)
+            ? "Codex drafting"
+            : !marked.size && id === near
+              ? "Near active command"
+              : ""
+          : proposed.has(id)
+            ? "Proposed change"
+            : "";
+      if (label)
+        out.push(
+          Decoration.node(pos, pos + n.nodeSize, {
+            class: "target working scope-marker",
+            "data-working": label,
+          }),
+        );
+    });
+  }
   const commands = new Map(runs.filter((x) => x.commandId).map((x) => [x.commandId, x]));
   const targetExists =
     r?.mode === "revise" && doc.content.content.some((node) => node.attrs.id === r.target);
   doc.forEach((node, pos) => {
+    if (node.attrs.kind === "p" && node.textContent.startsWith("![")) {
+      const ref = picture(node.textContent);
+      if (ref)
+        out.push(
+          Decoration.node(pos, pos + node.nodeSize, { class: "image-reference" }),
+          Decoration.widget(pos + node.nodeSize, () => previewPicture(ref), {
+            key: "image-" + node.attrs.id + node.textContent,
+            side: -1,
+          }),
+        );
+    }
     if (node.attrs.kind !== "note") return;
     const id = node.attrs.id;
     const task = commands.get(id);
@@ -834,14 +1086,19 @@ function decorations(doc: Node) {
       );
     }
     if (task) {
-      const label = task.automatic
-        ? "Inserted"
-        : task.status === "answered"
-          ? "Answered"
-          : statusName(task.status);
+      const label = task.undone
+        ? "Undone"
+        : task.automatic
+          ? "Inserted"
+          : task.status === "answered"
+            ? "Answered"
+            : statusName(task.status);
       out.push(
         Decoration.node(pos, pos + node.nodeSize, {
-          class: "command-note",
+          class:
+            (task.proposal || task.answer) && !active(task)
+              ? "command-note resolved"
+              : "command-note",
           "data-status": task.shortcut === "note" ? "Editorial note · " + label : label,
           "data-action": task.shortcut || "now",
         }),
@@ -856,6 +1113,7 @@ function decorations(doc: Node) {
           action,
           task?.id,
           task?.status,
+          task?.undone,
           r?.id,
           targetExists,
           batch.includes(task?.id || ""),
@@ -941,7 +1199,8 @@ function shortcutBlocked(command: Shortcut) {
   return "";
 }
 function shortcutHint(command: Shortcut) {
-  const operation = command.kind === "todo" || current() || busy ? "Save for later" : "Run now";
+  const operation =
+    command.kind === "todo" ? "Save for later" : current() || busy ? "Run next" : "Run now";
   return "Enter · " + operation + " · Auto-select passages   /   Shift+Enter · Keep text";
 }
 async function submitShortcut(
@@ -970,6 +1229,10 @@ async function submitShortcut(
   });
   if (!queue) busy = false;
   ed.refresh();
+  if (queue && kind === "now" && !current() && !busy && !failed) {
+    const next = queued().find((task) => task.shortcut === "now");
+    if (next) void runTask(next.id);
+  }
 }
 async function runTask(id: string) {
   if (current() || busy || failed) return;
@@ -985,6 +1248,15 @@ async function runTask(id: string) {
 function taskActions(r: Run, inline = false) {
   const actions = el("div", "", "task-row");
   if (!current()) actions.append(button("Run", () => runTask(r.id)));
+  else if (r.shortcut === "now" || batch.includes(r.id))
+    actions.append(el("small", "Waiting to run"));
+  else
+    actions.append(
+      button("Run next", () => {
+        batch.push(r.id);
+        render();
+      }),
+    );
   if (!inline && !batch.includes(r.id))
     actions.append(
       button("Dismiss", async () => {
@@ -1008,21 +1280,29 @@ function taskList() {
   if (!tasksOpen) return;
   const heading = el("div", "", "task-row");
   heading.append(el("strong", "To-dos · " + waiting.length));
-  if (!current()) {
+  if (!batch.length) {
     heading.append(
       button(
         "Run all",
         () => {
-          if (busy || current() || failed) return;
+          if (busy || failed) return;
           tasksOpen = false;
           taskList();
           batch = waiting.map((r) => r.id);
-          void runTask(batch[0]);
+          if (!current()) void runTask(batch[0]);
+          else render();
         },
         true,
       ),
     );
-  } else if (batch.length > 1) heading.append(el("small", "Batch in progress"));
+  } else
+    heading.append(
+      el("small", "Batch in progress"),
+      button("Pause batch", () => {
+        batch = [];
+        render();
+      }),
+    );
   heading.append(
     button("Close", () => {
       tasksOpen = false;
@@ -1048,6 +1328,60 @@ function taskList() {
   }
 }
 
+function documentReview(r: Run, row: HTMLElement, actions: HTMLElement) {
+  const selected = choices.get(r.id) ?? new Set((r.changes || []).map((_, i) => i));
+  choices.set(r.id, selected);
+  const accept = button(
+    "Apply selected",
+    () => decide(r, "accept", undefined, false, [...selected]),
+    true,
+  ) as HTMLButtonElement;
+  accept.disabled = !selected.size;
+  const conflict = r.status === "conflict";
+  if (conflict)
+    row.append(el("p", "A target changed. Discard and request edits on the current draft."));
+  (r.changes || []).forEach((c, i) => {
+    const card = el("div", "", "change-card");
+    const toggle = document.createElement("input");
+    toggle.type = "checkbox";
+    toggle.checked = selected.has(i);
+    toggle.disabled = conflict;
+    toggle.onchange = () => {
+      if (toggle.checked) selected.add(i);
+      else selected.delete(i);
+      accept.disabled = !selected.size;
+    };
+    const label = el("label");
+    label.append(
+      toggle,
+      document.createTextNode(
+        c.operation +
+          (c.number ? " · block " + c.number : " · start of draft") +
+          " · " +
+          (c.after?.kind || c.base?.kind),
+      ),
+    );
+    card.append(label);
+    if (c.base) {
+      card.append(
+        button("Locate", () => {
+          if (narrow()) openPanel(false);
+          ed.jump(c.base!.id);
+        }),
+      );
+      if (c.operation !== "insert") card.append(el("del", c.base.text));
+    }
+    if (c.after) {
+      card.append(el("ins", c.after.text));
+      const ref = c.after.kind === "p" && picture(c.after.text);
+      if (ref) card.append(previewPicture(ref));
+    }
+    row.append(card);
+  });
+  row.append(reasonBox(r));
+  if (!conflict) actions.append(accept);
+  actions.append(button("Reject all", () => decide(r, "reject")));
+}
 function conversation() {
   const open = current();
   targetMissing = open?.mode === "revise" && !block(open.target);
@@ -1077,21 +1411,15 @@ function conversation() {
       savedContext(r),
     );
     const changed = active(r) && conflict(r);
-    row.append(
-      el(
-        "strong",
-        r.adapter +
-          " · " +
-          (changed
-            ? "Target changed"
-            : r.automatic
-              ? "Inserted after countdown"
-              : statusName(r.status)),
-      ),
-    );
+    row.append(el("strong", r.adapter + " · " + (changed ? "Target changed" : outcome(r))));
 
     if (r.answer || r.error) row.append(agentResponse(r, "reply"));
-    if (r.proposal && !active(r)) row.append(details("Original suggestion", r.proposal));
+    if (r.proposal && !active(r)) {
+      const record = details("Original suggestion", r.originalProposal || r.proposal);
+      transcript(r, record);
+      if (r.final) record.append(el("p", "Accepted wording · " + r.final));
+      row.append(record);
+    }
     const actions = el("div", "", "actions");
     if (active(r)) {
       if (r.status === "working") {
@@ -1099,6 +1427,8 @@ function conversation() {
           actions.append(button("Jump to target", () => jump(r)));
         actions.append(button("Stop", () => decide(r, "cancel")));
         row.append(progress(r));
+      } else if (r.mode === "document") {
+        documentReview(r, row, actions);
       } else if (r.mode === "revise" && block(r.target)) {
         actions.append(button("Review in document", () => jump(r), true));
       } else {
@@ -1119,7 +1449,7 @@ function conversation() {
           if (r.target) ed.jump(r.target);
           if (r.mode === "discuss") detached = !r.target;
           prompt.value = r.prompt;
-          setMode(r.mode === "revise" ? "revise" : "discuss");
+          setMode(r.mode === "document" ? "document" : r.mode === "revise" ? "revise" : "discuss");
         }),
       );
     }
@@ -1140,35 +1470,57 @@ async function historyView() {
     return;
   }
   await flush();
-  const data: State = await request("/history");
+  const data: State = await request("/timeline");
   const t = $("#timeline");
-  t.replaceChildren(el("h3", "Document versions"));
-  data.history.forEach((v, i) => {
-    const old = data.history[i + 1]?.doc || [];
-    const d = details(
-      "r" + v.id + " · " + v.action + " · " + v.actor,
-      stamp(v.at) + (v.parent ? " · from r" + v.parent : ""),
-    );
-    for (const b of v.doc) {
-      const prev = old.find((p) => p.id === b.id);
-      if (!same(prev, b)) {
-        if (prev) d.append(el("del", before(prev)), el("br"));
-        d.append(el("ins", b.kind + " · " + before(b)), el("br"));
-      }
+  t.replaceChildren(el("h3", "Writing history"));
+  const entries: { at: number; node: HTMLElement }[] = [];
+  for (const v of data.history) {
+    const d = details(v.action + " · r" + v.id, stamp(v.at));
+    for (const delta of v.delta || []) {
+      if (delta.before) d.append(el("del", before(delta.before)), el("br"));
+      if (delta.after) d.append(el("ins", before(delta.after)), el("br"));
+      if (block(delta.id))
+        d.append(
+          button("Locate", () => {
+            if (narrow()) openPanel(false);
+            ed.jump(delta.id);
+          }),
+        );
     }
-    for (const b of old) if (!v.doc.some((p) => p.id === b.id)) d.append(el("del", before(b)));
-    d.append(details("Full version", v.doc.map((b) => b.kind + " · " + b.text).join("\n\n")));
-    t.append(d);
-  });
-  t.append(el("h3", "Requests and decisions"));
-  for (const r of data.runs.reverse()) {
+    entries.push({ at: v.at, node: d });
+  }
+  for (const r of data.runs) {
     const d = details(
-      (r.automatic ? "Inserted after countdown" : statusName(r.status)) + " · " + r.prompt,
+      outcome(r) + " · " + r.prompt.slice(0, 90),
       r.base
         ? "Based on r" + r.baseRev + " · " + r.adapter + "\n" + before(r.base)
         : r.adapter + " · Based on r" + r.baseRev,
     );
+    d.append(el("p", r.prompt));
+    const anchor = r.commandId || r.target;
+    if (anchor && block(anchor))
+      d.append(
+        button("Locate", () => {
+          if (narrow()) openPanel(false);
+          ed.jump(anchor);
+        }),
+      );
     if (r.modelContext) d.append(savedContext(r));
+    if (r.reason) d.append(el("p", "Decision note · " + r.reason));
+    for (const [idx, c] of (r.changes || []).entries()) {
+      d.append(
+        el(
+          "p",
+          (r.selected?.includes(idx) ? "Applied" : "Not applied") +
+            " · " +
+            c.operation +
+            " · " +
+            c.number,
+        ),
+      );
+      if (c.base && c.operation !== "insert") d.append(el("del", c.base.text));
+      if (c.after) d.append(el("ins", c.after.text));
+    }
     if (r.deferred)
       d.append(
         el("p", "Deferred · " + r.deferred.text),
@@ -1184,21 +1536,35 @@ async function historyView() {
           ),
         ),
       );
-    if (r.proposal) d.append(el("p", "Original suggestion\n" + r.proposal));
-    if (r.final) d.append(el("p", "Accepted in r" + r.revision + "\n" + r.final));
+    if (r.proposal) d.append(el("p", "Original suggestion\n" + (r.originalProposal || r.proposal)));
+    transcript(r, d);
+    for (const outcome of r.outcomes || [])
+      d.append(el("p", outcome.action + " · r" + outcome.revision));
+    if (r.final) {
+      d.append(el("p", "Accepted in r" + r.revision + "\n" + r.final));
+      const now = block(r.insertId || r.target!);
+      if (!r.undone && now?.text !== r.final)
+        d.append(el("p", now ? "Current wording · " + before(now) : "Block since removed"));
+    }
     if (r.answer || r.error) d.append(el("p", r.answer || r.error));
     r.events.forEach((e) =>
       d.append(el("div", stamp(e.at) + " · " + statusName(e.status), "meta")),
     );
-    t.append(d);
+    entries.push({ at: r.events.at(-1)!.at, node: d });
   }
+  for (const entry of entries.sort((a, b) => b.at - a.at)) t.append(entry.node);
   openPanel(true, true);
 }
 function agentResponse(r: Run, cls: string) {
   const reply = el("div", r.answer || r.error, cls);
   const links = el("div", "", "source-links");
   for (const { path } of r.files || []) {
-    if (path) links.append(button(path, () => side.open(path)));
+    if (path?.toLowerCase().endsWith(".svg")) {
+      links.append(
+        previewPicture({ path, alt: path }),
+        button("Insert " + path, () => placePicture(path)),
+      );
+    } else if (path) links.append(button(path, () => side.open(path)));
   }
   if (links.childElementCount) reply.append(links);
   return reply;
@@ -1243,6 +1609,19 @@ async function sourceRequest(commandId: string, preview: boolean) {
 async function boot() {
   const state: State = await request("/state");
   projectToken = state.project.token;
+  const picker = $<HTMLInputElement>("#picture-file");
+  $("#picture").onclick = () => picker.click();
+  picker.onchange = async () => {
+    const file = picker.files?.[0],
+      anchor = ed.current().id;
+    picker.value = "";
+    if (!file || failed) return;
+    try {
+      placePicture(await upload(file, request), anchor);
+    } catch (e) {
+      alertUser((e as Error).message);
+    }
+  };
   projects(
     state.project,
     request,
@@ -1299,6 +1678,7 @@ async function boot() {
   };
   $("#revise").onclick = () => setMode("revise");
   $("#discuss").onclick = () => setMode("discuss");
+  $("#whole-draft").onclick = () => setMode("document");
   $("#rewrite").onclick = () => setMode("revise");
   $("#todos").onclick = () => {
     if (narrow()) openPanel(false);

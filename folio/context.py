@@ -142,6 +142,9 @@ def find_blocks(blocks, start, query=None):
 def model_input(run):
     scope = run["context"]
     message = dict(instruction=run["prompt"], **scope)
+    if run["mode"] == "document":
+        message["blocks"] = [public_block(b) for b in scope["blocks"]]
+        return compact(message)
     if "here" in scope:
         del message["here"]
         entries = [public_block(b) for b in scope["blocks"]]
@@ -195,6 +198,15 @@ def model_context(run):
         fields = {"operation": {"type": "string", "enum": operations},
                   "target": target, "text": {"type": "string"},
                   "evidence": {"type": "array", "items": {"type": "integer"}}}
+    elif run["mode"] == "document":
+        from .edits import document_schema
+        task = ("Propose coordinated changes across the draft for manual review. Give a brief answer. "
+                "Return changes in order. Each change targets a complete numbered block. Replace or delete a "
+                "target at most once. For delete supply its kind and empty text. Insert after a block or use "
+                "target 0 for the beginning or an empty draft. For an outline or new section return multiple "
+                "insertions at the same original anchor in reading order. One plain line per entry. Preserve "
+                "unrelated text. If clarification is needed return no changes.")
+        fields = document_schema()["properties"]
     elif run["mode"] == "revise":
         task = "Return one replacement paragraph. Plain text in the text field. No line breaks. Copy the target ID exactly."
         fields = {"operation": {"type": "string", "enum": ["replace"]},
@@ -203,6 +215,11 @@ def model_context(run):
     else:
         task = "Answer the question in plain text. Use the attached context and recent exchanges when available. Do not edit the manuscript."
         fields = {"answer": {"type": "string"}}
+    if run.get("notes"):
+        task += " Editorial notes and tasks are private context. Only act on them as directed by the writer."
+    if run["mode"] in ("document", "command"):
+        task += (" When planning edits, call mark_edit_scope with the complete numbered blocks you plan "
+                 "to change as soon as known, before drafting. For a local insertion at here or an answer skip it.")
     if run.get("document") or run["context"].get("coverage") == "partial":
         task += (" Use manuscript_outline, search_manuscript and read_passage as needed on this "
                  "frozen revision. Consult missing passages before asking the writer. Search and outline "
@@ -226,7 +243,10 @@ def model_context(run):
         task += (" Ordinary replies stay in the conversation, including examples and code blocks. "
                  "Only when the writer requests a file or supporting research material, use "
                  "write_artefact to save it in the current project directory. Supply a relative path "
-                 "such as research/notes.md and the complete contents. Report the actual returned path "
+                 "such as research/notes.md and the complete contents. For requested plots or figures, "
+                 "write a static self-contained SVG (no scripts, DTD or external references). When asked "
+                 "to insert it, propose a standalone paragraph ![description](plots/file.svg) using the "
+                 "returned relative path (percent-encode spaces and parentheses). Report the actual returned path "
                  "in your reply. Never include private notes, database state or unrelated manuscript "
                  "content in a file.")
     return {

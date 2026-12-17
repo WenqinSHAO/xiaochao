@@ -1,5 +1,6 @@
 export const $ = <T extends HTMLElement = HTMLElement>(q: string) => document.querySelector<T>(q)!;
 const paths: Record<string, string> = {
+  picture: "M3 4h18v16H3zM3 17l6-6 4 4 3-3 5 5M16 8a1 1 0 1 0 2 0a1 1 0 1 0-2 0",
   refresh: "M20 5v6h-6M20 11a8 8 0 1 0-1 6",
   outline: "M3 5h18M8 10h13M8 15h13M3 20h18",
   library: "M3 4h4v16H3zM10 4h3v16h-3zM16 5l3-1 4 15-3 1z",

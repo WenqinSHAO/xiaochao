@@ -149,6 +149,10 @@
           <button data-kind="number" title="Numbered list" aria-label="Numbered list">
             <i data-icon="number"></i>
           </button>
+          <button id="picture" title="Insert picture below this block" aria-label="Insert picture">
+            <i data-icon="picture"></i>
+          </button>
+          <input type="file" id="picture-file" accept=".png,.jpg,.jpeg,.gif,.webp,.svg" hidden />
           <button data-kind="note" title="Toggle editorial note (Ctrl Alt N)">
             <i data-icon="note"></i><span>Note</span>
           </button>
@@ -185,11 +189,15 @@
             <div id="modes">
               <button id="discuss"><i data-icon="chat"></i>Discuss</button
               ><button id="rewrite"><i data-icon="pen"></i>Revise</button>
+              <button id="whole-draft">Document</button>
             </div>
             <div class="read-scope">
               <label title="Allow manuscript reads and include recent document discussions"
                 ><input id="document-access" type="checkbox" checked /> Draft &amp; recent
                 chat</label
+              >
+              <label title="Include private notes and tasks in this Assistant request"
+                ><input id="include-notes" type="checkbox" /> Notes &amp; tasks</label
               >
               <label
                 title="Allow project file search for new Assistant and inline requests in this tab"
@@ -254,7 +262,7 @@
           <button id="export-html">Export HTML</button>
         </div>
         <small
-          >Only the manuscript is exported. Notes, conversations and supporting files stay in
+          >HTML embeds pictures. Markdown links to project files. Notes and conversations stay in
           Folio.</small
         >
         <h3>Continue writing</h3>

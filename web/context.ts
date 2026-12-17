@@ -288,7 +288,7 @@ function manuscript(body: HTMLElement, input: Snapshot) {
 // Render only the saved input. Never reconstruct old requests from the live draft.
 export async function inspectContext(
   source: ModelContext | Promise<ModelContext>,
-  mode: "discuss" | "revise" | "command",
+  mode: "discuss" | "revise" | "command" | "document",
   adapter: string,
   revision?: number,
   lookup?: { number: number; modelContext: ModelContext },
@@ -308,7 +308,21 @@ export async function inspectContext(
     const message = context.input[0].text;
     const input = JSON.parse(message);
     body.replaceChildren();
-    if (Array.isArray(input.blocks)) {
+    if (input.editorialNotes) {
+      const notes = el("details");
+      notes.append(el("summary", "Shared notes and tasks · " + input.editorialNotes.length));
+      for (const note of input.editorialNotes)
+        notes.append(
+          el("p", "After block " + note.afterBlock + " · " + note.status + " · " + note.text),
+        );
+      body.append(notes);
+    }
+    if (mode === "document") {
+      body.append(
+        el("p", "Document review · " + input.totalBlocks + " public blocks"),
+        raw(context, "Raw request"),
+      );
+    } else if (Array.isArray(input.blocks)) {
       if (!input.coverage) {
         // Legacy command inputs stored numbers without a total or an inline marker.
         const items = input.blocks.map((b: { number: number; kind: string; text: string }) => ({

@@ -98,7 +98,7 @@ try {
   await find(".review").waitFor();
   await shot("review");
   await page.getByRole("button", { name: "Edit", exact: true }).click();
-  await find(".review textarea").fill("A revised crossing.");
+  await find(".review textarea[aria-label='Edit proposal']").fill("A revised crossing.");
   await page.getByText("Accept edit", { exact: true }).click();
   await find(".review").waitFor({ state: "detached" });
   await saved();
@@ -305,7 +305,7 @@ try {
     await find(".review").waitFor();
     const proposal = (await state()).runs.at(-1).proposal;
     assert.equal(await find(".review > div").nth(1).textContent(), proposal);
-    await click(".review summary");
+    await click(".review summary:has-text('Compare changes')");
     assert.deepEqual(await find(".review details p").allTextContents(), [
       "Original · " + longText,
       "Suggested · " + proposal,
@@ -337,10 +337,13 @@ try {
     await press("Enter");
     await saved();
     assert.equal((await state()).runs.at(-1).status, "queued");
+    await type("@todo Later too");
+    await press("Enter");
     await type("Writing continues.");
     await saved();
-    await find("#elapsed").waitFor({ state: "detached" });
+    await find(".inline-answer").nth(1).waitFor({ timeout: 10000 });
     assert.equal((await state()).runs.at(-2).status, "answered");
+    assert.equal((await state()).runs.at(-3).status, "answered");
     assert.equal((await state()).doc.at(-1).text, "Writing continues.");
     assert.equal(await find("#panel").isVisible(), false);
     await click("#todos");
@@ -351,11 +354,11 @@ try {
     await click("#todos");
     assert.equal(await find("#tasks .task").count(), 2);
     await page.getByRole("button", { name: "Run all", exact: true }).click();
-    await find(".inline-answer").nth(2).waitFor({ timeout: 10000 });
-    const finished = (await state()).runs.slice(-3);
+    await find(".inline-answer").nth(3).waitFor({ timeout: 10000 });
+    const finished = (await state()).runs.slice(-4);
     assert.ok(finished.every((r) => r.status === "answered"));
     assert.equal(finished[0].modelContext.input[0].text, firstTask.modelContext.input[0].text);
-    assert.ok(finished[0].events.at(-1).at <= finished[2].events[1].at);
+    assert.ok(finished[0].events.at(-1).at <= finished[3].events[1].at);
     await find("#elapsed").waitFor({ state: "detached" });
     await click(".ProseMirror > p:last-child");
     await press("End");
@@ -432,6 +435,7 @@ try {
     );
     await press("Control+z");
     await saved();
+    assert.equal((await state()).runs.at(-1).undone, true);
     assert.deepEqual(
       (await state()).doc.slice(-2).map((b) => b.text),
       ["@now Add an ending.", "Continue typing."],
@@ -626,7 +630,7 @@ try {
     assert.equal(await find(".run-warning").count(), 1);
     assert.doesNotMatch(await find(".run-progress").innerText(), /Responding|tool errors/);
     await shot("agent-progress");
-    await page.unroute("**/state");
+    await page.unrouteAll({ behavior: "wait" });
     await find("#elapsed").waitFor({ state: "detached" });
     const retry = (await state()).runs.at(-1);
     assert.equal(retry.status, "answered");
