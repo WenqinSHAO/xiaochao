@@ -11,10 +11,12 @@ from .store import Invalid, Store, require
 
 
 class Projects:
-    def __init__(self, root, demo, delay):
+    def __init__(self, root, demo, delay, backend="codex", model=None):
         self.home = root
         self.folder = root / PROJECTS
         self.delay = delay
+        self.backend = backend
+        self.model = model
         self.demo = demo
         self.lock = threading.RLock()
         self.handle = None
@@ -74,7 +76,7 @@ class Projects:
             raise Invalid("Could not open this project. Check its files and permissions.") from None
         self.close()
         self.handle, self.store, self.name = handle, store, name
-        self.agent = Agent(store, self.delay)
+        self.agent = Agent(store, self.delay, self.backend, self.model)
         # Include the path so even two copies of a project cannot accept each other's saves.
         self.token = hashlib.sha256(os.fsencode(path) + identity.encode()).hexdigest()
 

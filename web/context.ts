@@ -41,6 +41,10 @@ export function describeRead(step: Pick<Read, "tool" | "arguments">) {
       return "Read part of " + path;
     case "search_artefact":
       return "Searched " + path + " for “" + query + "”";
+    case "web_search":
+      return "Searched the web for “" + query + "”";
+    case "web_fetch":
+      return "Opened " + (step.arguments.url || "a web page");
     default:
       return step.tool;
   }

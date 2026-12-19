@@ -281,10 +281,13 @@ def live_reply(run, stop, record, store):
 
 
 class Agent:
-    def __init__(self, store, delay=None):
+    def __init__(self, store, delay=None, backend="codex", model=None):
         self.store = store
         self.delay = delay
-        self.name = "Test adapter" if delay is not None else "Codex"
+        self.backend = backend
+        self.model = model
+        self.name = "Test adapter" if delay is not None else (
+            "DeepSeek" if backend == "deepseek" else "Codex")
         self.tasks = {}
         self.lock = threading.Lock()
 
@@ -312,7 +315,11 @@ class Agent:
             else:
                 def record(meta):
                     update(metadata=meta)
-                result = live_reply(run, stop, record, self.store)
+                if self.backend == "deepseek":
+                    from .deepseek import deepseek_reply
+                    result = deepseek_reply(run, stop, record, self.store, model=self.model)
+                else:
+                    result = live_reply(run, stop, record, self.store)
             if not stop.is_set():
                 if not isinstance(result, dict):
                     raise Invalid("No structured reply from Codex.")
@@ -326,7 +333,9 @@ class Agent:
                        if str(exc) == "runtime_timeout" else "Codex App Server failed. Check the CLI and your sign-in.")
             update(error=message)
         except (OSError, ValueError, KeyError, TypeError):
-            update(error="No valid reply from Codex. Check the CLI and your sign-in.")
+            update(error=("No valid reply from DeepSeek. Check the connection and API key."
+                          if self.backend == "deepseek" else
+                          "No valid reply from Codex. Check the CLI and your sign-in."))
         except Exception:
             update(error="Folio could not complete this request. Your writing is saved. Try again.")
         finally:

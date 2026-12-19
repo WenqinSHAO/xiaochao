@@ -128,13 +128,16 @@ def main():
     parser.add_argument("--port", type=int, default=4174)
     parser.add_argument("--demo", action="store_true", help="Seed a separate bilingual document on first use.")
     parser.add_argument("--test-delay", type=float, help="Use simulated replies after N seconds.")
+    parser.add_argument("--backend", choices=("codex", "deepseek"), default="codex",
+                        help="Live agent backend when --test-delay is not used (default: codex).")
+    parser.add_argument("--model", help="Model override for the live backend (DeepSeek).")
     parser.add_argument("--project", "--data", dest="data", type=Path, default=ROOT / "local",
                         help="Folder for the manuscript database and artefact files (default: local/)")
     args = parser.parse_args()
     args.data = args.data.expanduser().resolve()
     args.data.mkdir(parents=True, exist_ok=True)
     try:
-        projects = Projects(args.data, args.demo, args.test_delay)
+        projects = Projects(args.data, args.demo, args.test_delay, args.backend, args.model)
     except Invalid as exc:
         raise SystemExit(str(exc))
     with closing(projects), ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:

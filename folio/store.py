@@ -649,6 +649,17 @@ class Store:
                 run.pop("activity", None)
                 put(db, run)
 
+    def record_read(self, key, name, args, result, web=None):
+        with self.transaction() as db:
+            run = get_run(db, key)
+            require(run["status"] == "working", "Request is closed.")
+            run.setdefault("reads", []).append(dict(tool=name, arguments=args, result=result))
+            run["activity"] = "web" if web is not None else "read"
+            if web is not None:
+                run.setdefault("webSearches", []).append(web)
+            run["manual"] = True
+            put(db, run)
+
     def read_tool(self, key, name, args):
         """Keep the original input immutable. Record what each in-turn tool actually returned."""
         with self.transaction() as db:

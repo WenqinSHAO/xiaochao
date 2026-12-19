@@ -172,8 +172,11 @@ Only for single-block pending suggestions.
 | `write_artefact` | No | Create only | Relative path inside project folder; `.md`, `.txt`, `.csv`, `.tsv`, static `.svg`; collision creates numbered copy; at most 20 files per turn; not available in Revise or proposal follow-ups. |
 | `write_artefact` with `.svg` | No | New validated static image | SVG validation rejects scripts, DTD, external references, animation, images and event attributes. |
 | Codex built-in shell tool | Disabled | Disabled | Read-only sandbox, minimal environment, project directory as cwd. |
+| DeepSeek backend | Disabled | Disabled | Thin Chat Completions tool loop; no shell tool, only scoped Folio tools, optional Search/Fetch web tools and `submit_result`. |
 | Native web search | No | No | Follows local Codex configuration; status reports reported activity; private draft text excluded from queries by instruction. |
 | Approval requests | Escalation only | Escalation only | Commands, file changes and extra permissions pause the turn and are proxied to the writer for explicit Approve/Deny. |
+| `web_search`, `web_fetch` (DeepSeek thin harness) | No | No | Optional read-only external calls to DeepSeek Search/Fetch tool APIs; results clipped and recorded in View context; disable with `DEEPSEEK_WEB_TOOLS=0`. |
+| `submit_result` (DeepSeek thin harness) | Proposal only | No | Final structured result tool; arguments are validated against the same mode schema before normal store acceptance/validation. |
 | Provider/model replies | No direct write | No direct write | Only validated proposals and explicit create-only artefact calls affect local state. |
 
 Only Folio writes manuscript revisions to SQLite, and only after acceptance.
