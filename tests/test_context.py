@@ -178,6 +178,24 @@ class ContextTest(unittest.TestCase):
         read = passage(manuscript(doc), 2, 500)
         self.assertEqual(read["blocks"][0]["offset"],500)
 
+    def test_four_heading_levels(self):
+        from folio.context import heading_path, find_blocks, manuscript
+        from folio import edits
+        from folio.store import validate
+        doc = [dict(id="a", kind="h1", text="One"),
+               dict(id="b", kind="h2", text="Two"),
+               dict(id="c", kind="h3", text="Three"),
+               dict(id="d", kind="h4", text="Four"),
+               dict(id="e", kind="p", text="Body"),
+               dict(id="f", kind="h2", text="Back")]
+        validate(doc)
+        blocks = manuscript(doc)
+        self.assertEqual(heading_path(blocks, 5), [1, 2, 3, 4])
+        self.assertEqual(heading_path(blocks, 6), [1, 6])
+        self.assertEqual([h["n"] for h in find_blocks(blocks, 1)["results"]], [1, 2, 3, 4, 6])
+        self.assertIn("h3", edits.KINDS)
+        self.assertIn("h4", edits.KINDS)
+
     def test_outline_pagination_and_lookup_limit(self):
         from folio.context import find_blocks, command_context, manuscript
         doc = [dict(id=str(n),kind="h2",text="Heading "+str(n)+"x"*200) for n in range(240)]

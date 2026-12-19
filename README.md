@@ -44,11 +44,11 @@ Both exports contain the current public manuscript, including headings and lists
 5. For broader questions, research or document-wide review, open **Assistant** and send one message. A selected passage or current paragraph is included as highlighted context, while the agent can still navigate the draft and project files. For a private reminder, place the cursor in a separate block and either toggle **Note** or type `@note your reminder` at the line start.
 6. Wait for **Saved**, stop the app and reopen it. Check the notes, conversation and history. After a server interruption, an unfinished request is marked interrupted and is never automatically replayed.
 
-Use Ctrl+Enter in Assistant to send a prompt, Ctrl+Alt+1/2/0 for heading levels or paragraph, Ctrl+Alt+N to toggle a note, Ctrl+Z to undo and Ctrl+Shift+Z to redo. On macOS use Command in place of Ctrl. Escape closes the side panel. Tab reaches the toolbar, review buttons and composer.
+Use Ctrl+Enter in Assistant to send a prompt, Ctrl+Alt+1/2/3/4/0 for heading levels 1–4 or paragraph, Ctrl+B/I for bold and italic, Ctrl+Shift+X for strikethrough, Ctrl+E for inline code, Ctrl+K for a link, Ctrl+Alt+N to toggle a note, Ctrl+Z to undo and Ctrl+Shift+Z to redo. On macOS use Command in place of Ctrl. Escape closes the side panel. Tab reaches the toolbar, review buttons and composer.
 
 ## Navigate and work with sources
 
-**Outline** in the document toolbar shows Heading 1 and Heading 2 alongside the manuscript, or above the text when space is tight. It follows the cursor and updates as headings change. Choose a heading to jump there. **Artefacts** opens independently, so you can keep a source in view while navigating the draft.
+**Outline** in the document toolbar shows Heading 1 through Heading 4 alongside the manuscript, or above the text when space is tight. It follows the cursor and updates as headings change. Choose a heading to jump there. **Artefacts** opens independently, so you can keep a source in view while navigating the draft.
 
 1. Open **Artefacts** to browse references and agent outputs. Import or drop UTF-8 Markdown, plain text, CSV or TSV files. You can also paste Markdown or a URL into the list. To include a web clipping, put the URL on its own first line and paste the passage below. Folio never fetches the page.
 2. Place your cursor in the manuscript. Select a passage in the reader and choose **Comment**, **@now** or **Pin**. Write directly in the linked editorial note after the current block. A plain comment saves locally without calling the agent. Highlighted passages and the reader’s comments list take you back to the note.
@@ -85,6 +85,8 @@ While a request is working or its proposal awaits review, its marked and propose
 | `@now Continue with the ferry arriving at dawn.` | A new paragraph at the command |
 | `@now Make the paragraph about the bakery lights shorter.` | An inline suggestion at the relevant paragraph |
 | `@note Check the ferry timetable later` | An editorial note with no agent call |
+
+Editable blocks support inline Markdown formatting through the toolbar and shortcuts: bold, italic, strikethrough, inline code and links. Exports preserve this formatting: Markdown keeps the inline syntax and HTML renders it safely. Headings support levels 1–4.
 
 Folio marks the command’s position between the original manuscript blocks and records its section headings. Block numbers count nonempty publication text, including headings and list items. Blank lines and private notes are skipped. The numbers refer to the saved revision even if the draft changes before a queued task runs.
 

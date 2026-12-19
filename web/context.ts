@@ -250,7 +250,7 @@ function manuscript(body: HTMLElement, input: Snapshot) {
       b.n === input.title
         ? "Title"
         : (
-            { h1: "Heading", h2: "Section", bullet: "Bullet", number: "List item" } as Record<
+            { h1: "Heading", h2: "Section", h3: "Subheading", h4: "Heading 4", bullet: "Bullet", number: "List item" } as Record<
               string,
               string
             >

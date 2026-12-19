@@ -1,9 +1,46 @@
 import { image, picture } from "./media";
 import type { Block } from "./editor";
 import { $, button } from "./ui";
+import { parseInline, plainText, safeHref } from "./inline";
 
 export type Project = { name: string; token: string; root: string };
 type Choices = { choices: { name: string; title: string }[]; folder: string };
+
+function inlineContent(text: string) {
+  const fragment = document.createDocumentFragment();
+  for (const token of parseInline(text)) {
+    let node: Node = document.createTextNode(token.text);
+    if (token.code) {
+      const code = document.createElement("code");
+      code.textContent = token.text;
+      node = code;
+    }
+    if (token.strike) {
+      const strike = document.createElement("s");
+      strike.append(node);
+      node = strike;
+    }
+    if (token.italic) {
+      const em = document.createElement("em");
+      em.append(node);
+      node = em;
+    }
+    if (token.bold) {
+      const strong = document.createElement("strong");
+      strong.append(node);
+      node = strong;
+    }
+    if (token.href) {
+      const link = document.createElement("a");
+      link.href = safeHref(token.href) || "#";
+      link.rel = "noopener noreferrer";
+      link.append(node);
+      node = link;
+    }
+    fragment.append(node);
+  }
+  return fragment;
+}
 
 async function download(
   doc: Block[],
@@ -11,9 +48,9 @@ async function download(
   request: (path: string, data: object) => Promise<any>,
 ) {
   const blocks = doc.filter(
-    (b) => ["h1", "h2", "p", "number", "bullet"].includes(b.kind) && b.text.trim(),
+    (b) => ["h1", "h2", "h3", "h4", "p", "number", "bullet"].includes(b.kind) && b.text.trim(),
   );
-  const title = blocks.find((b) => b.kind === "h1")?.text || "Manuscript";
+  const title = plainText(blocks.find((b) => b.kind === "h1")?.text || "Manuscript");
   const article = document.createElement("article");
   const lines: string[] = [];
   let list: HTMLElement | null = null;
@@ -33,23 +70,20 @@ async function download(
       article.append(list);
     }
     const node = document.createElement(tag ? "li" : kind);
-    node.textContent = text;
+    node.append(inlineContent(text));
     (list ?? article).append(node);
     const prefix =
-      kind === "h1"
-        ? "# "
-        : kind === "h2"
-          ? "## "
-          : kind === "bullet"
-            ? "- "
-            : kind === "number"
-              ? list!.childElementCount + ". "
-              : "";
+      /^h[1-4]$/.test(kind)
+        ? "#".repeat(Number(kind[1])) + " "
+        : kind === "bullet"
+          ? "- "
+          : kind === "number"
+            ? list!.childElementCount + ". "
+            : "";
     const literal = text
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/[\\`*_[\]~]/g, "\\$&")
       .replace(/^([#+-])/, "\\$1")
       .replace(/^(\d+)([.)]) /, "$1\\$2 ");
     if (lines.length && (!list || list.childElementCount === 1)) lines.push("");

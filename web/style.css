@@ -158,8 +158,9 @@ footer {
 }
 #tools {
   flex: none;
-  padding-inline: 14px;
-  height: 72px;
+  flex-wrap: wrap;
+  padding: 7px 14px;
+  min-height: 72px;
   gap: 3px;
   background: var(--paper);
   border-bottom: 1px solid var(--line);
@@ -167,6 +168,16 @@ footer {
 }
 #tools button {
   padding: 7px 9px;
+}
+#tools button[data-format] {
+  padding: 5px 6px;
+  min-width: 28px;
+  justify-content: center;
+  font-size: 13px;
+}
+#tools button[data-format][aria-pressed="true"] {
+  background: var(--tint);
+  color: var(--rust);
 }
 #type {
   position: relative;
@@ -213,6 +224,19 @@ select {
   line-height: 1.35;
   letter-spacing: -0.022em;
   margin: 1.28em 0 0.55em;
+}
+.ProseMirror h3 {
+  font-size: 1.2em;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+  margin: 1.18em 0 0.5em;
+}
+.ProseMirror h4 {
+  font-size: 1.04em;
+  line-height: 1.45;
+  letter-spacing: 0;
+  margin: 1.1em 0 0.45em;
+  color: #3c3a34;
 }
 .ProseMirror [data-kind="note"] {
   font:
@@ -839,6 +863,14 @@ del {
 .context-block[data-kind="h1"] > div {
   font: 600 26px/1.25 var(--serif);
 }
+.context-block[data-kind="h3"] > div {
+  font-weight: 600;
+  font-size: 1.04em;
+}
+.context-block[data-kind="h4"] > div {
+  font-weight: 600;
+  font-size: 0.98em;
+}
 .context-block[data-kind="h2"] > div {
   font: 600 21px/1.3 var(--serif);
 }
@@ -890,8 +922,10 @@ del {
     padding: 6px 12px;
   }
   #tools {
-    height: 58px;
-    padding-inline: 10px;
+    height: auto;
+    min-height: 58px;
+    flex-wrap: wrap;
+    padding: 5px 10px;
     gap: 1px;
   }
   #type select {
@@ -956,6 +990,16 @@ del {
 }
 #outline button[data-level="h2"] {
   padding-left: 28px;
+  font-weight: 450;
+  color: var(--sub);
+}
+#outline button[data-level="h3"] {
+  padding-left: 44px;
+  font-weight: 450;
+  color: var(--sub);
+}
+#outline button[data-level="h4"] {
+  padding-left: 60px;
   font-weight: 450;
   color: var(--sub);
 }

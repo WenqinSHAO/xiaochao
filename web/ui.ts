@@ -18,6 +18,7 @@ const paths: Record<string, string> = {
   close: "M6 6l12 12M6 18 18 6",
   chat: "M21 11a9 8.5 0 0 1-13 8L3 21l1.5-5A9 8.5 0 1 1 21 11Z",
   saved: "M7 18H6A5 5 0 0 1 5 8a7 7 0 0 1 13 1 4.5 4.5 0 0 1 0 9M9 15l3 3 6-6",
+  link: "M10 13a5 5 0 0 0 7.1 0l2-2a5 5 0 0 0-7.1-7.1l-1 1M14 11a5 5 0 0 0-7.1 0l-2 2a5 5 0 0 0 7.1 7.1l1-1",
 };
 export function icon(name: string) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");

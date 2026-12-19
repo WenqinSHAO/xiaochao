@@ -11,7 +11,7 @@ from uuid import uuid4
 from . import annotations, edits, library, media, project, tools
 from .context import command_context, find_blocks, manuscript, model_context
 
-KINDS = {"p", "h1", "h2", "bullet", "number", "note"}
+KINDS = {"p", "h1", "h2", "h3", "h4", "bullet", "number", "note"}
 ACTIVE = {"working", "ready", "conflict"}
 
 

@@ -1,7 +1,7 @@
-import { Schema, Node, Fragment, Slice } from "prosemirror-model";
+import { Schema, Node, Fragment, Slice, Mark } from "prosemirror-model";
 import { EditorState, Plugin, Transaction, Command, TextSelection } from "prosemirror-state";
 import { EditorView, Decoration, DecorationSet } from "prosemirror-view";
-import { baseKeymap, chainCommands, splitBlockAs } from "prosemirror-commands";
+import { baseKeymap, chainCommands, splitBlockAs, toggleMark } from "prosemirror-commands";
 import { keymap } from "prosemirror-keymap";
 import {
   history,
@@ -13,6 +13,7 @@ import {
   isHistoryTransaction,
 } from "prosemirror-history";
 import { $, el, button } from "./ui";
+import { safeHref, serializeInline, parseInline, isPictureMarkdown, type InlineToken } from "./inline";
 
 export type Block = { kind: string; id: string; text: string };
 export type Edit = {
@@ -41,22 +42,69 @@ const schema = new Schema({
   nodes: {
     doc: { content: "block+" },
     block: {
-      content: "text*",
+      content: "inline*",
       attrs: { id: { default: null }, kind: { default: "p" } },
       toDOM(n) {
         const k = n.attrs.kind;
-        return [k === "h1" || k === "h2" ? k : "p", { "data-kind": k, "data-id": n.attrs.id }, 0];
+        const tag = ["h1", "h2", "h3", "h4"].includes(k) ? k : "p";
+        return [tag, { "data-kind": k, "data-id": n.attrs.id }, 0];
       },
     },
-    text: { inline: true },
+    text: { group: "inline" },
+  },
+  marks: {
+    strong: { toDOM: () => ["strong", 0] },
+    em: { toDOM: () => ["em", 0] },
+    strike: { toDOM: () => ["s", 0] },
+    code: { toDOM: () => ["code", 0] },
+    link: {
+      attrs: { href: { default: "" } },
+      inclusive: false,
+      toDOM(mark) {
+        const href = safeHref(mark.attrs.href);
+        return href
+          ? ["a", { href, rel: "noopener noreferrer", target: "_blank" }, 0]
+          : ["span", { "data-link": mark.attrs.href }, 0];
+      },
+    },
   },
 });
+function inlineNodes(text: string) {
+  if (!text) return [];
+  if (isPictureMarkdown(text)) return [schema.text(text)];
+  return parseInline(text).map((token) => {
+    const marks: Mark[] = [];
+    if (token.bold) marks.push(schema.marks.strong.create());
+    if (token.italic) marks.push(schema.marks.em.create());
+    if (token.strike) marks.push(schema.marks.strike.create());
+    if (token.code) marks.push(schema.marks.code.create());
+    if (token.href) marks.push(schema.marks.link.create({ href: token.href }));
+    return schema.text(token.text, marks);
+  });
+}
 function make(b: Block) {
-  return schema.node("block", { id: b.id, kind: b.kind }, b.text ? schema.text(b.text) : undefined);
+  return schema.node("block", { id: b.id, kind: b.kind }, inlineNodes(b.text));
+}
+function serializeBlock(node: Node) {
+  if (node.attrs.kind === "p" && isPictureMarkdown(node.textContent)) return node.textContent;
+  const tokens: InlineToken[] = [];
+  node.forEach((child) => {
+    const marks = new Set(child.marks.map((mark) => mark.type.name));
+    const link = child.marks.find((mark) => mark.type.name === "link");
+    tokens.push({
+      text: child.text || "",
+      bold: marks.has("strong"),
+      italic: marks.has("em"),
+      strike: marks.has("strike"),
+      code: marks.has("code"),
+      href: link?.attrs.href,
+    });
+  });
+  return serializeInline(tokens);
 }
 function blocks(doc: Node) {
   const out: Block[] = [];
-  doc.forEach((n) => out.push({ kind: n.attrs.kind, id: n.attrs.id, text: n.textContent }));
+  doc.forEach((n) => out.push({ kind: n.attrs.kind, id: n.attrs.id, text: serializeBlock(n) }));
   return out;
 }
 
@@ -233,7 +281,7 @@ export function editor(
     const cursor = view.state.selection.$from.index(0);
     view.state.doc.forEach((node, _, index) => {
       const { id, kind } = node.attrs;
-      if (kind !== "h1" && kind !== "h2") return;
+      if (!["h1", "h2", "h3", "h4"].includes(kind)) return;
       headings.push({ id, kind, text: node.textContent });
       if (index <= cursor) active = id;
     });
@@ -243,7 +291,7 @@ export function editor(
       outline.replaceChildren();
       if (!headings.length)
         outline.append(
-          el("p", "Choose Heading 1 or Heading 2 in the editor to add a section.", "side-empty"),
+          el("p", "Choose a heading level in the editor to add a section.", "side-empty"),
         );
       for (const h of headings) {
         const link = button(h.text.trim() || "Untitled section", () => jump(h.id));
@@ -264,6 +312,31 @@ export function editor(
     outlineToggle.setAttribute("aria-expanded", String(!outline.hidden));
     updateOutline();
   };
+  function applyLink(): boolean {
+    if (view.state.selection.empty) return true;
+    const { from, to } = view.state.selection;
+    let existing = "";
+    view.state.doc.nodesBetween(from, to, (node) => {
+      if (node.isText) {
+        const link = schema.marks.link.isInSet(node.marks);
+        if (link && !existing) existing = link.attrs.href;
+      }
+    });
+    const input = window.prompt("Link URL", existing);
+    if (input === null) return true;
+    const href = input.trim() ? safeHref(input) : "";
+    if (input.trim() && !href) {
+      window.alert("Use an http://, https://, mailto: or # link.");
+      return true;
+    }
+    const tr = closeHistory(view.state.tr);
+    if (href) tr.addMark(from, to, schema.marks.link.create({ href }));
+    else tr.removeMark(from, to, schema.marks.link);
+    view.dispatch(tr);
+    view.dispatch(closeHistory(view.state.tr));
+    view.focus();
+    return true;
+  }
   function toolbar() {
     updateOutline();
     select.value = current().kind || "p";
@@ -272,6 +345,18 @@ export function editor(
     document
       .querySelectorAll<HTMLElement>("button[data-kind]")
       .forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.kind === current().kind)));
+    const marks = new Set(
+      (view.state.storedMarks || view.state.selection.$from.marks()).map((mark) => mark.type.name),
+    );
+    document
+      .querySelectorAll<HTMLElement>("button[data-format]")
+      .forEach((b) => {
+        const key = b.dataset.format === "link" ? "link" : b.dataset.format;
+        b.setAttribute("aria-pressed", String(marks.has(key || "")));
+      });
+    if (view.state.selection.empty && view.state.storedMarks) {
+      // Stored marks are reflected above until the next input.
+    }
     ui.select();
   }
   view = new EditorView($("#editor"), {
@@ -287,7 +372,14 @@ export function editor(
           "Mod-Alt-n": () => toggle("note"),
           "Mod-Alt-1": () => format("h1"),
           "Mod-Alt-2": () => format("h2"),
+          "Mod-Alt-3": () => format("h3"),
+          "Mod-Alt-4": () => format("h4"),
           "Mod-Alt-0": () => format("p"),
+          "Mod-b": toggleMark(schema.marks.strong),
+          "Mod-i": toggleMark(schema.marks.em),
+          "Mod-Shift-x": toggleMark(schema.marks.strike),
+          "Mod-e": toggleMark(schema.marks.code),
+          "Mod-k": () => applyLink(),
           // A trailing noneditable note widget can confuse native End navigation.
           "Mod-End": (s, dispatch) => {
             dispatch?.(s.tr.setSelection(TextSelection.atEnd(s.doc)).scrollIntoView());
@@ -464,7 +556,7 @@ export function editor(
     if (pos < 0) throw Error("Target missing");
     const tr = closeHistory(view.state.tr);
     const n = tr.doc.nodeAt(pos)!;
-    tr.insertText(text, pos + 1, pos + n.nodeSize - 1);
+    tr.replaceWith(pos + 1, pos + n.nodeSize - 1, Fragment.fromArray(inlineNodes(text)));
     view.dispatch(tr.setMeta("action", "Accepted"));
     view.dispatch(closeHistory(view.state.tr));
   }
@@ -549,6 +641,21 @@ export function editor(
   document
     .querySelectorAll<HTMLElement>("button[data-kind]")
     .forEach((b) => (b.onclick = () => toggle(b.dataset.kind!)));
+  document.querySelectorAll<HTMLElement>("button[data-format]").forEach((b) => {
+    b.onclick = () => {
+      const format = b.dataset.format!;
+      if (format === "link") applyLink();
+      else if (format === "strong") toggleMark(schema.marks.strong)(view.state, view.dispatch);
+      else if (format === "em") toggleMark(schema.marks.em)(view.state, view.dispatch);
+      else if (format === "strike") toggleMark(schema.marks.strike)(view.state, view.dispatch);
+      else if (format === "code") toggleMark(schema.marks.code)(view.state, view.dispatch);
+      view.dispatch(closeHistory(view.state.tr));
+      view.focus();
+    };
+  });
+  view.dom.addEventListener("click", (event) => {
+    if ((event.target as Element).closest("a")) event.preventDefault();
+  });
   return {
     get,
     current,

@@ -3,7 +3,7 @@ from uuid import uuid4
 
 from .context import compact, manuscript
 
-KINDS = ("p", "h1", "h2", "bullet", "number")
+KINDS = ("p", "h1", "h2", "h3", "h4", "bullet", "number")
 
 def schema(**fields):
     return dict(type="object", properties=fields, required=list(fields), additionalProperties=False)

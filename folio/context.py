@@ -47,13 +47,15 @@ def fit(b, budget, *, tail=False, offset=0):
     return None, 0
 
 
+HEADING_LEVELS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4}
+
+
 def heading_path(blocks, after):
     path = []
     for b in blocks[:after]:
-        if b["kind"] == "h1":
-            path = [b]
-        if b["kind"] == "h2":
-            path = [h for h in path if h["kind"] == "h1"] + [b]
+        level = HEADING_LEVELS.get(b["kind"])
+        if level:
+            path = [h for h in path if HEADING_LEVELS[h["kind"]] < level] + [b]
     return [h["number"] for h in path]
 
 
@@ -77,7 +79,7 @@ def command_context(doc, command, prompt, detached=False):
     matches = ((len(words & terms(b["text"])), b["number"]) for b in blocks) if words else ()
     best = [n for score, n in nlargest(3, matches, key=lambda p: (p[0], -abs(p[1]-after))) if score]
     opening = next((b["number"] for b in blocks if b["kind"] == "p"), 1)
-    headings = [b for b in blocks if b["kind"] in ("h1", "h2")]
+    headings = [b for b in blocks if b["kind"] in HEADING_LEVELS]
     outline = [dict(n=b["number"], kind=b["kind"], text=b["text"][:64]) for b in headings]
     if len(outline) > 16:
         outline = [outline[i*(len(outline)-1)//15] for i in range(16)]
@@ -127,7 +129,7 @@ def find_blocks(blocks, start, query=None):
             if not match:
                 continue
             offset = max(0, match.start()-48)
-        elif b["kind"] in ("h1", "h2"):
+        elif b["kind"] in HEADING_LEVELS:
             offset = 0
         else:
             continue
@@ -176,7 +178,7 @@ def model_context(run):
                 "Insert target 'here' for new prose at the command marker, or a complete block "
                 "number as a string to insert after it. Replace or delete one complete block by "
                 "its number as a string; never replace or delete 'here'. Use kind p, h1, h2, "
-                "bullet or number for the resulting block. Use multiple changes for coordinated "
+                "h3, h4, bullet or number for the resulting block. Inline text may use Markdown bold, italic, strikethrough, inline code and links. Use multiple changes for coordinated "
                 "edits such as rewriting a whole section or building an outline. Delete uses the "
                 "block's kind and empty text. Preserve unrelated wording. Put a brief note in "
                 "text for edits if helpful, or leave it empty. Never edit partial blocks, "
@@ -217,6 +219,8 @@ def model_context(run):
     if run["context"].get("selection"):
         task += (" The supplied selection is highlighted context, not a fixed target or the only context. "
                  "Explore the draft and project files with your tools as needed.")
+    if run["mode"] != "command":
+        task += " Inline text may use Markdown bold, italic, strikethrough, inline code and links."
     if run.get("notes"):
         task += " Editorial notes and tasks are private context. Only act on them as directed by the writer."
     if run["mode"] in ("document", "command"):

@@ -2,7 +2,7 @@ import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -722,6 +722,68 @@ try {
     await saved();
     assert.equal(await find("#pending-notice").isHidden(), true);
     console.log("PASS @note editorial context and pending-proposal answer-only notice");
+
+    // Markdown formatting toolbar and four heading levels.
+    if (await find("#panel").isVisible()) await click("#close");
+    await find(".ProseMirror > p[data-id]:not(.resolved)").last().click();
+    await press("Control+End");
+    await press("Enter");
+    await type("Alpha beta gamma delta link.");
+    const selectRange = async (start, length) => {
+      await press("Home");
+      for (let i = 0; i < start; i++) await press("ArrowRight");
+      for (let i = 0; i < length; i++) await press("Shift+ArrowRight");
+    };
+    await selectRange(0, 5);
+    await click('button[data-format="strong"]');
+    await selectRange(6, 4);
+    await click('button[data-format="em"]');
+    await selectRange(11, 5);
+    await click('button[data-format="strike"]');
+    await selectRange(17, 5);
+    await click('button[data-format="code"]');
+    await selectRange(23, 4);
+    page.once("dialog", (dialog) => dialog.accept("https://example.com"));
+    await click('button[data-format="link"]');
+    await saved();
+    const formatted = (await state()).doc.find((b) => b.text.includes("Alpha"));
+    assert.equal(
+      formatted.text,
+      "**Alpha** *beta* ~~gamma~~ `delta` [link](https://example.com).",
+    );
+    await press("End");
+    await press("Enter");
+    await type("Deep heading");
+    await press("Control+Alt+3");
+    await saved();
+    assert.equal((await state()).doc.at(-1).kind, "h3");
+    await press("Control+Alt+4");
+    await saved();
+    assert.equal((await state()).doc.at(-1).kind, "h4");
+    assert.equal((await state()).doc.at(-1).text, "Deep heading");
+    await click("#outline-toggle");
+    assert.ok(await find('#outline button[data-level="h4"]').isVisible());
+    await click("#outline-toggle");
+    await click("#projects");
+    await find("#project-list button").first().waitFor();
+    for (const format of ["md", "html"]) {
+      const waiting = page.waitForEvent("download");
+      await click("#export-" + format);
+      const text = readFileSync(await (await waiting).path(), "utf8");
+      if (format === "md") {
+        assert.ok(text.includes("**Alpha** *beta* ~~gamma~~ `delta` [link](https://example.com)."));
+        assert.ok(text.includes("#### Deep heading"));
+      } else {
+        assert.ok(text.includes("<strong>Alpha</strong>"));
+        assert.ok(text.includes("<em>beta</em>"));
+        assert.ok(text.includes("<s>gamma</s>"));
+        assert.ok(text.includes("<code>delta</code>"));
+        assert.ok(text.includes('<a href="https://example.com"'));
+        assert.ok(text.includes("<h4"));
+      }
+    }
+    await press("Escape");
+    console.log("PASS Markdown formatting toolbar, headings 1-4 and formatted exports");
   }
   assert.deepEqual(errors, []);
 } catch (err) {

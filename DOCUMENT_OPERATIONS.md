@@ -7,7 +7,7 @@ schemas, validation, review UI and locks.
 ## Principles
 
 1. **Only public manuscript blocks are editable.** Public blocks are nonempty
-   blocks of kind `p`, `h1`, `h2`, `bullet` or `number`. Notes, empty
+   blocks of kind `p`, `h1`, `h2`, `h3`, `h4`, `bullet` or `number`. Notes, empty
    paragraphs, source files, annotations and SQLite state are not edit targets.
 2. **The agent proposes; the writer decides.** Every document change waits for
    manual acceptance. There is no automatic insertion or acceptance.
@@ -29,7 +29,7 @@ Every document mutation is a `Change` object:
 {
   "operation": "insert | replace | delete",
   "target": "<block reference>",
-  "kind": "p | h1 | h2 | bullet | number",
+  "kind": "p | h1 | h2 | h3 | h4 | bullet | number",
   "text": "<one line; nonempty except delete>"
 }
 ```
@@ -50,7 +50,10 @@ Rules:
 - A replace whose resulting kind and text equal the original is dropped as a
   no-op. A proposal with no effective changes is invalid.
 - Text is a single line: `\r`, `\n` and NUL are rejected. Block kinds come from
-  the flat manuscript schema; there is no inline formatting or arbitrary HTML.
+  the flat manuscript schema (`p`, `h1`–`h4`, `bullet`, `number`). Text may
+  use inline Markdown: bold (`**`), italic (`*`), bold italic (`***`),
+  strikethrough (`~~`), inline code (backticks) and safe links
+  (`[label](http(s)://…)`); there is no arbitrary HTML.
 - Changes are validated against the run snapshot. At acceptance, every
   proposed target is checked again against current state; any stale target
   rejects the set. The writer chooses a nonempty subset to apply atomically in
@@ -70,7 +73,7 @@ An inline `@now`, source comment, `Propose edit` or command Reply follow-up retu
     {
       "operation": "insert | replace | delete",
       "target": "here | <block number as string>",
-      "kind": "p | h1 | h2 | bullet | number",
+      "kind": "p | h1 | h2 | h3 | h4 | bullet | number",
       "text": "<one line>"
     }
   ],
