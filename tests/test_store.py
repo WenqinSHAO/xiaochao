@@ -490,6 +490,48 @@ class Integrity(unittest.TestCase):
                                                         text="Conflicting."))
             self.assertEqual(store.state()["doc"], doc)
 
+    def test_command_changes_review_and_partial_apply(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "test.sqlite")
+            doc = [dict(id="h", kind="h2", text="1. Section"),
+                   dict(id="a", kind="p", text="Intro."),
+                   dict(id="b", kind="bullet", text="First."),
+                   dict(id="c", kind="bullet", text="Second."),
+                   dict(id="cmd", kind="note", text="@now Rewrite section 1"),
+                   dict(id="next", kind="p", text="")]
+            run = store.change(dict(op="start", rev=1, doc=doc, mode="command", shortcut="now",
+                                    commandId="cmd", prompt="Rewrite section 1"), "Test")["run"]
+            result = dict(operation="changes", text="Reworded the section.", evidence=[1, 2],
+                          changes=[
+                              dict(operation="replace", target="1", kind="h2", text="New heading"),
+                              dict(operation="replace", target="2", kind="p", text="New intro."),
+                              dict(operation="delete", target="4", kind="bullet", text=""),
+                              dict(operation="insert", target="here", kind="p", text="New closing."),
+                          ])
+            store.update(run["id"], result=result)
+            ready = store.state()["runs"][-1]
+            self.assertEqual((ready["status"], ready["mode"], len(ready["changes"])),
+                             ("ready", "revise", 4))
+            self.assertEqual(ready["changes"][3]["base"]["id"], "cmd")
+            # All proposed targets are locked read-only.
+            changed = copy.deepcopy(doc)
+            changed[0]["text"] = "Mine"
+            with self.assertRaises(Invalid):
+                store.change(dict(op="save", rev=1, doc=changed), "Test")
+            store.change(dict(op="accept", id=run["id"], selected=[0, 2, 3],
+                              rev=store.state()["rev"], doc=doc), "Test")
+            saved = store.state()
+            self.assertEqual(saved["runs"][-1]["status"], "adjusted")
+            self.assertEqual(saved["runs"][-1]["selected"], [0, 2, 3])
+            self.assertEqual([(b["id"], b["kind"], b["text"]) for b in saved["doc"]], [
+                ("h", "h2", "New heading"),
+                ("a", "p", "Intro."),
+                ("b", "bullet", "First."),
+                ("cmd", "note", "@now Rewrite section 1"),
+                (saved["runs"][-1]["changes"][3]["after"]["id"], "p", "New closing."),
+                ("next", "p", ""),
+            ])
+
     def test_legacy_task_keeps_frozen_excerpts(self):
         from folio.store import put
         r = self.command("todo")

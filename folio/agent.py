@@ -31,25 +31,38 @@ def test_reply(run, store):
         path = store.write_output(run["id"], "Times.csv", "Route,Time\nEast,06:00")
         answer = "Saved the timetable in " + path + "."
         if run["mode"] == "command":
-            return dict(operation="answer", target="", text=answer)
+            return dict(operation="answer", text=answer, changes=[], evidence=[])
         return dict(answer=answer)
     if run["mode"] == "command":
         scope = run["context"]
         if scope.get("sources") and run.get("shortcut") == "source":
             if "todo" not in scope and any(w in prompt for w in ("later", "defer", "稍后", "以后")):
-                return dict(operation="todo", target="", text="Review " + scope["sources"][0]["title"])
+                return dict(operation="todo", text="Review " + scope["sources"][0]["title"],
+                            changes=[], evidence=[])
             if prompt.startswith(("add ", "insert ", "write ", "补充")):
-                return dict(operation="insert", target="here", text=scope["sources"][0]["text"].splitlines()[0])
+                return dict(operation="changes", text="", evidence=[], changes=[
+                    dict(operation="insert", target="here", kind="p",
+                         text=scope["sources"][0]["text"].splitlines()[0])])
         if prompt.startswith(("add ", "continue ", "write ", "insert ", "续写", "补充")):
-            return {"operation": "insert", "target": "here" if "totalBlocks" in scope else scope["here"],
-                    "text": "A first strip of sunlight crossed the water."}
+            return dict(operation="changes", text="", evidence=[], changes=[
+                dict(operation="insert", target="here", kind="p",
+                     text="A first strip of sunlight crossed the water.")])
+        if prompt.lower().startswith("rewrite section"):
+            prior = [b for b in scope["blocks"] if b["number"] <= scope["afterBlock"] and "offset" not in b]
+            if prior:
+                return dict(operation="changes", text="Reworded the section.", evidence=[],
+                            changes=[dict(operation="replace", target=str(b["number"]),
+                                          kind=b["kind"], text="Revised " + b["text"])
+                                     for b in prior[-2:]])
         if prompt.startswith(("tighten ", "shorten ", "rewrite ", "revise ", "润色", "精简", "改写")):
             prior = [b for b in scope["blocks"] if b["number"] <= scope["afterBlock"] and "offset" not in b]
             if prior:
                 b = prior[0] if "opening" in prompt else prior[-1]
                 target = str(b["number"]) if "totalBlocks" in scope else b["id"]
-                return {"operation": "replace", "target": target, "text": "A quieter afternoon."}
-        return {"operation": "answer", "target": "", "text": "Test reply — simulated discussion."}
+                return dict(operation="changes", text="", evidence=[], changes=[
+                    dict(operation="replace", target=target, kind=b["kind"],
+                         text="A quieter afternoon.")])
+        return dict(operation="answer", text="Test reply — simulated discussion.", changes=[], evidence=[])
     if run["base"] is None:
         return {"answer": "Test reply — no passage attached."}
     text = run["base"]["text"]

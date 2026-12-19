@@ -9,11 +9,22 @@ def schema(**fields):
     return dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
 
 
-def document_schema():
-    edit = schema(operation={"type": "string", "enum": ["insert", "replace", "delete"]},
-                  target={"type": "integer"}, kind={"type": "string", "enum": list(KINDS)},
+def change_schema(target_type="integer"):
+    return schema(operation={"type": "string", "enum": ["insert", "replace", "delete"]},
+                  target={"type": target_type}, kind={"type": "string", "enum": list(KINDS)},
                   text={"type": "string"})
-    return schema(answer={"type": "string"}, changes=dict(type="array", items=edit))
+
+
+def document_schema():
+    return schema(answer={"type": "string"},
+                  changes=dict(type="array", items=change_schema("integer")))
+
+
+def command_schema(operations):
+    return schema(operation={"type": "string", "enum": operations},
+                  text={"type": "string"},
+                  changes=dict(type="array", items=change_schema("string")),
+                  evidence={"type": "array", "items": {"type": "integer"}})
 
 
 def feedback_context(r, prompt):
@@ -64,6 +75,51 @@ def proposal(run, snapshot, result):
                     id=uuid4().hex if op == "insert" else base["id"])
         if base != after:
             changes.append(dict(operation=op, number=n, base=base, after=after))
+    return changes
+
+
+def command_changes(run, snapshot, items):
+    if not isinstance(items, list) or not items:
+        raise ValueError
+    seen = supplied(run, snapshot)
+    mapping = {str(number): block for number, block in seen.items()}
+    originals = {b["id"]: b for b in snapshot}
+    anchor = next((b for b in snapshot if b["id"] == run.get("commandId")), None)
+    changes, changed = [], set()
+    for item in items:
+        if not isinstance(item, dict) or set(item) != {"operation", "target", "kind", "text"}:
+            raise ValueError
+        op, target, kind, text = (item[k] for k in ("operation", "target", "kind", "text"))
+        if (op not in ("insert", "replace", "delete") or kind not in KINDS
+                or not isinstance(text, str) or not isinstance(target, str)
+                or any(c in text for c in "\n\r\x00")
+                or (text != "" if op == "delete" else not text.strip())):
+            raise ValueError
+        if op == "insert":
+            if target == "here":
+                if not anchor:
+                    raise ValueError
+                base, number = originals[anchor["id"]], "here"
+            elif target in mapping:
+                source = mapping[target]
+                base, number = originals[source["id"]], source["number"]
+            else:
+                raise ValueError
+            after = dict(kind=kind, text=text, id=uuid4().hex)
+            changes.append(dict(operation=op, number=number, base=base, after=after))
+            continue
+        if target not in mapping:
+            raise ValueError
+        source = mapping[target]
+        base, number = originals[source["id"]], source["number"]
+        if source["id"] in changed:
+            raise ValueError
+        changed.add(source["id"])
+        after = None if op == "delete" else dict(kind=kind, text=text, id=base["id"])
+        if base != after:
+            changes.append(dict(operation=op, number=number, base=base, after=after))
+    if not changes:
+        raise ValueError
     return changes
 
 

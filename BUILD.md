@@ -6,7 +6,7 @@ Folio is a local, single-editor writing workspace powered by Codex App Server. T
 
 The original milestone below is a design reference. The following decisions take precedence where the design has evolved.
 
-- **Write in the manuscript.** Inline `@now` and `@todo` commands can accumulate while a turn or review is open. Run one turn at a time; pending reviews may coexist on non-overlapping locked blocks. Keep answers, follow-ups, decisions and removals local to the command. An inline proposal edits at most one block.
+- **Write in the manuscript.** Inline `@now` and `@todo` commands can accumulate while a turn or review is open. Run one turn at a time; pending reviews may coexist on non-overlapping locked blocks. Keep answers, follow-ups, decisions and removals local to the command. Inline proposals can contain one or several block changes and use the same selectable review as Document; see [document operations](DOCUMENT_OPERATIONS.md).
 - **Plan in Assistant.** Discuss answers questions. Revise targets one block. Document can propose an outline or coordinated edits to multiple public blocks. Let the writer choose the subset to apply in one undo step. Share notes and tasks only on explicit opt-in.
 - **Browse project files in Artefacts.** Link selected evidence to a manuscript note. Only explicit file creation produces an agent artefact. Preserve the source body while storing portable annotations in Markdown or plain text and companion files for tables. Keep chat replies in their conversation.
 - **Preserve decisions.** Keep the original suggestion, discussion, accepted wording or selected changes, optional reason and subsequent undo or redo. A reversal leaves the command resolved. Group typing for the history panel while retaining underlying revisions.
@@ -47,7 +47,7 @@ Default desktop layout is artefact on the left, document in the center, chat on 
 
 ## Concurrent work · visible targets, narrow writes
 
-**Context and edit authority are separate.** A question grants zero manuscript writes. A local edit designates one block or insertion point. In Document mode the writer can review multiple independent targets together. Surrounding text, the outline, applicable notes, source excerpts and requested extra materials can inform the answer. Make the initial request and later reads inspectable through **View context**. List additional material retrieved only when observable. Never imply these are verified attention traces. A context reference never expands the target. Every proposed change must stay within the requested mode and pass its own target checks.
+**Context and edit authority are separate.** A question grants zero manuscript writes. An inline edit can propose multiple coordinated block changes; Assistant Revise remains fixed to one block, and Document can review multiple independent targets together. Surrounding text, the outline, applicable notes, source excerpts and requested extra materials can inform the answer. Make the initial request and later reads inspectable through **View context**. List additional material retrieved only when observable. Never imply these are verified attention traces. A context reference never expands the target. Every proposed change must stay within the requested mode and pass its own target checks.
 
 | State | In the document | In chat |
 |---|---|---|

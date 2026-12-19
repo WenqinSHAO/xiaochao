@@ -8,7 +8,7 @@ The writer delegates in the manuscript, plans in Assistant and points to evidenc
 
 | Entry point | Starting information | Permitted manuscript result |
 | --- | --- | --- |
-| Inline `@now`, `@todo` or note | Instruction, position, numbered draft passages and any linked excerpts | Answer or one insertion or replacement. A plain source comment can also defer a task. |
+| Inline `@now`, `@todo` or note | Instruction, position, numbered draft passages and any linked excerpts | Answer, one or more inserts, replacements or deletions for manual selection, or a deferred task from a plain source comment. |
 | Assistant Discuss | Question, optional paragraph and enabled context | Answer only |
 | Assistant Revise | Fixed public block, including an empty paragraph for drafting | One replacement of that block |
 | Assistant Document | Numbered draft, recent eligible discussion and optionally notes and tasks | Answer with zero or more inserts, replacements or deletions for manual selection |
@@ -28,7 +28,7 @@ One Codex turn runs at a time, but proposals awaiting review do not occupy the t
 
 ### Review, persistence and export
 
-[Document proposals](folio/edits.py) use numbered targets on the base revision. Insertions follow the original block, with zero meaning the start. Several inserts at one anchor retain proposal order. A block can be replaced or deleted once. Folio checks all proposed anchors again before applying the selected subset, so one stale target blocks the set. [The editor](web/editor.ts) groups the accepted subset in one undo step. Every accepted edit requires an explicit writer action; automatic acceptance is disabled.
+[Inline command and Document proposals](folio/edits.py) use numbered targets on the base revision; the full operation contract is in [document operations](DOCUMENT_OPERATIONS.md). Insertions follow the original block, with zero meaning the start in Document mode and `here` the command anchor inline. Several inserts at one anchor retain proposal order. A block can be replaced or deleted once. Folio checks all proposed anchors again before applying the selected subset, so one stale target blocks the set. [The editor](web/editor.ts) groups the accepted subset in one undo step. Every accepted edit requires an explicit writer action; automatic acceptance is disabled.
 
 SQLite stores revisions and request records. The History panel combines grouped typing changes with the same decisions shown inline. Undo and redo can reverse an acceptance while leaving the task resolved. New records use compression. The [handoff](NEXT_SESSION.md) covers storage compatibility and testing.
 

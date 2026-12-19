@@ -778,7 +778,7 @@ async function decide(r: Run, op: string, text?: string, selected?: number[]) {
   if (busy || failed || ed.view.composing || !live || !active(live)) return;
   const snapshot = ed.get();
   let chosen: Edit[] | undefined;
-  if (op === "accept" && r.mode === "document" && r.changes) {
+  if (op === "accept" && r.changes) {
     if (r.status !== "ready" || !selected?.length) return;
     if (r.changes.some((c) => c.base && !same(block(c.base.id), c.base)))
       return alertUser("A target changed. Review the current draft.");
@@ -811,7 +811,7 @@ async function decide(r: Run, op: string, text?: string, selected?: number[]) {
     (response.run.status === "accepted" || response.run.status === "adjusted");
   if (op === "accept" && accepted) {
     try {
-      if (r.mode === "document" && r.changes && chosen) {
+      if (r.changes && chosen) {
         ed.applyEdits(chosen);
       } else if (r.mode === "revise" && text) {
         if (r.insertId) ed.insertAfter(r.target, r.insertId, text);
@@ -1054,6 +1054,34 @@ function inlineNote(id: string, task: Run | undefined, targetExists: boolean, ac
     }
   }
   if (task) {
+    if (task.changes && !active(task)) {
+      const record = details(
+        task.undone ? "Undone · show decision" : outcome(task) + " · show decision",
+        task.prompt,
+      );
+      record.className = "resolved-edit";
+      for (const [idx, c] of task.changes.entries()) {
+        record.append(
+          el(
+            "p",
+            (task.selected?.includes(idx) ? "Applied" : "Not applied") +
+              " · " +
+              c.operation +
+              (c.number === "here"
+                ? " · at command"
+                : c.number
+                  ? " · block " + c.number
+                  : " · start of draft"),
+          ),
+        );
+        if (c.base && c.operation !== "insert") record.append(el("del", c.base.text), el("br"));
+        if (c.after) record.append(el("ins", c.after.text), el("br"));
+      }
+      if (task.reason) record.append(el("p", task.reason));
+      for (const outcomeItem of task.outcomes || [])
+        record.append(el("small", outcomeItem.action + " · r" + outcomeItem.revision + " "));
+      area.append(record);
+    }
     if (task.proposal && !active(task)) {
       const record = details(
         task.undone ? "Undone · show decision" : statusName(task.status) + " · show decision",
@@ -1102,7 +1130,7 @@ function inlineNote(id: string, task: Run | undefined, targetExists: boolean, ac
         answer.append(el("summary", "Answer"), reply);
         area.append(answer);
       } else area.append(reply);
-      if (task.answer && !working())
+      if (task.answer && !working() && !active(task))
         actions.append(
           button("Reply", () => {
             area.querySelector("details.answer-thread")?.setAttribute("open", "");
@@ -1123,6 +1151,8 @@ function inlineNote(id: string, task: Run | undefined, targetExists: boolean, ac
       if (task.approval) area.append(approvalBox(task)!);
       area.append(progress(task));
       actions.append(button("Stop", () => decide(task, "cancel")));
+    } else if (active(task) && task.changes) {
+      documentReview(task, area, actions);
     } else if (active(task) && task.mode === "revise") {
       if (!targetExists) {
         area.append(details("Target deleted · suggested wording", task.proposal!));
@@ -1176,7 +1206,7 @@ function decorations(doc: Node) {
   const w = working();
   const proposed = new Set<string>();
   for (const run of activeList) {
-    if (run.mode === "revise" || run.status === "working") continue;
+    if (run.status === "working") continue;
     for (const change of run.changes || []) if (change.base?.id) proposed.add(change.base.id);
   }
   let marked = new Set<string>();
@@ -1498,15 +1528,15 @@ function documentReview(r: Run, row: HTMLElement, actions: HTMLElement) {
     true,
   ) as HTMLButtonElement;
   accept.disabled = !selected.size;
-  const conflict = r.status === "conflict";
-  if (conflict)
+  const hasConflict = conflict(r);
+  if (hasConflict)
     row.append(el("p", "A target changed. Discard and request edits on the current draft."));
   (r.changes || []).forEach((c, i) => {
     const card = el("div", "", "change-card");
     const toggle = document.createElement("input");
     toggle.type = "checkbox";
     toggle.checked = selected.has(i);
-    toggle.disabled = conflict;
+    toggle.disabled = hasConflict;
     toggle.onchange = () => {
       if (toggle.checked) selected.add(i);
       else selected.delete(i);
@@ -1517,7 +1547,11 @@ function documentReview(r: Run, row: HTMLElement, actions: HTMLElement) {
       toggle,
       document.createTextNode(
         c.operation +
-          (c.number ? " · block " + c.number : " · start of draft") +
+          (c.number === "here"
+            ? " · at command"
+            : c.number
+              ? " · block " + c.number
+              : " · start of draft") +
           " · " +
           (c.after?.kind || c.base?.kind),
       ),
@@ -1540,7 +1574,7 @@ function documentReview(r: Run, row: HTMLElement, actions: HTMLElement) {
     row.append(card);
   });
   row.append(reasonBox(r));
-  if (!conflict) actions.append(accept);
+  if (!hasConflict) actions.append(accept);
   actions.append(button("Reject all", () => decide(r, "reject")));
 }
 function conversation() {
@@ -1590,7 +1624,7 @@ function conversation() {
         actions.append(button("Stop", () => decide(r, "cancel")));
         if (r.approval) row.append(approvalBox(r)!);
         row.append(progress(r));
-      } else if (r.mode === "document") {
+      } else if (r.changes) {
         documentReview(r, row, actions);
       } else if (r.mode === "revise" && block(r.target)) {
         actions.append(button("Review in document", () => jump(r), true));
@@ -1678,7 +1712,7 @@ async function historyView() {
             " · " +
             c.operation +
             " · " +
-            c.number,
+            (c.number === "here" ? "at command" : c.number || "start of draft"),
         ),
       );
       if (c.base && c.operation !== "insert") d.append(el("del", c.base.text));

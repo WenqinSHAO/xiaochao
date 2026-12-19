@@ -466,7 +466,7 @@ class Store:
             if op == "feedback":
                 require(not working_run, "Wait for the active turn to finish.")
                 r = next((item for item in previous_runs if item["id"] == data["id"]), None)
-                require(r and r["mode"] == "revise" and r["status"] == "ready",
+                require(r and r["mode"] == "revise" and r["status"] == "ready" and r.get("proposal"),
                         "The proposal changed. Check its current text.")
                 prompt = data["prompt"].strip()
                 require(0 < len(prompt) <= 12000, "Write a follow-up question or instruction.")
@@ -678,19 +678,103 @@ class Store:
             return result
 
     def _resolve_command(self, db, run, result):
-        require(isinstance(result, dict) and set(result).difference({"evidence"}) == {"operation", "target", "text"},
-                "Invalid command reply.")
+        require(isinstance(result, dict), "Invalid command reply.")
+        legacy = set(result).difference({"evidence"}) == {"operation", "target", "text"}
+        modern = set(result).difference({"evidence"}) == {"operation", "text", "changes"}
+        require(legacy or modern, "Invalid command reply.")
+        if modern:
+            op, text, items = result["operation"], result["text"], result["changes"]
+            require(isinstance(op, str) and isinstance(text, str) and isinstance(items, list),
+                    "Invalid command reply.")
+            if op == "todo":
+                require(run.get("shortcut") == "source" and not run.get("deferred") and not items
+                        and line(text) and 0 < len(text.strip()) <= 1000, "Invalid deferred task.")
+                run["operation"] = "todo"
+                deferred = dict(text=text, modelContext=run["modelContext"],
+                                reads=run.pop("reads", []))
+                for field in ("thread", "turn", "model", "webSearches", "toolFailures",
+                              "commentary", "focus"):
+                    if field in run:
+                        deferred[field] = run.pop(field)
+                run["deferred"] = deferred
+                event(run, "queued")
+                return None
+            if op == "answer":
+                require(not items and text.strip(), "Invalid discussion reply.")
+                run["operation"] = "answer"
+                run["mode"] = "discuss"
+                return {"answer": text}
+            require(op == "changes" and items, "Invalid command reply.")
+            scope = run["context"]
+            snapshot = original(db, run)
+            supplied = list(scope["blocks"])
+            by_number = {b["number"]: b for b in manuscript(snapshot)}
+            evidence = result.get("evidence", [])
+            available = {b.get("number") for b in supplied} | {h["n"] for h in scope.get("outline", [])}
+            for read in run.get("reads", []):
+                if read["tool"] == "read_passage":
+                    for item in read["result"]["blocks"]:
+                        available.add(item["n"])
+                        if not item.get("partial"):
+                            supplied.append(by_number[item["n"]])
+                if read["tool"] in ("search_manuscript", "manuscript_outline"):
+                    available.update(item["n"] for item in read["result"]["results"])
+            require(isinstance(evidence, list) and all(type(n) is int and n in available for n in evidence),
+                    "Unknown evidence reference.")
+            run["evidence"] = evidence
+            try:
+                changes = edits.command_changes(run, snapshot, items)
+            except ValueError:
+                raise Invalid("Invalid or out-of-scope change.") from None
+            current_doc = head(db)[1]
+            candidate = {c["base"]["id"] for c in changes if c["base"]}
+            require(not (candidate & other_locks(runs(db), current_doc, exclude=run["id"])),
+                    "That paragraph is locked by another pending request.")
+            run["operation"] = "changes"
+            if len(changes) == 1:
+                change = changes[0]
+                if change["operation"] == "insert" and change["after"]["kind"] == "p":
+                    target = change["base"]["id"]
+                    run.update(mode="revise", target=target, base=change["base"],
+                               insertId=change["after"]["id"])
+                    if target == run.get("commandId") and not run.get("manual"):
+                        previous = preceding(snapshot, target)
+                        run["preceding"] = previous["id"] if previous else None
+                        supporting = set(evidence)
+                        supporting.update(step["arguments"]["number"] for step in run.get("reads", [])
+                                          if step["tool"] == "read_passage")
+                        run["support"] = [block(snapshot, by_number[n]["id"]) for n in sorted(supporting)]
+                        if previous and previous not in run["support"]:
+                            run["support"].append(previous)
+                        check_support(run, current_doc)
+                    if block(current_doc, target) != change["base"]:
+                        run["overlap"] = True
+                    return dict(operation="insert", target=target, text=change["after"]["text"])
+                if (change["operation"] == "replace"
+                        and change["after"]["kind"] == change["base"]["kind"]):
+                    target = change["base"]["id"]
+                    run.update(mode="revise", target=target, base=change["base"])
+                    if block(current_doc, target) != change["base"]:
+                        run["overlap"] = True
+                    return dict(operation="replace", target=target, text=change["after"]["text"])
+            run.update(mode="revise", changes=changes)
+            if text.strip():
+                run["answer"] = text
+            event(run, "ready" if edits.matches(current_doc, changes) else "conflict")
+            return None
         op, target = result["operation"], result["target"]
         run["operation"] = op
         if op == "todo":
             require(run.get("shortcut") == "source" and not run.get("deferred")
                     and target == "" and line(result["text"]) and 0 < len(result["text"].strip()) <= 1000,
                     "Invalid deferred task.")
-            run["deferred"] = dict(text=result["text"], modelContext=run["modelContext"],
-                                   reads=run.pop("reads", []))
-            for field in ("thread", "turn", "model"):
+            deferred = dict(text=result["text"], modelContext=run["modelContext"],
+                            reads=run.pop("reads", []))
+            for field in ("thread", "turn", "model", "webSearches", "toolFailures",
+                          "commentary", "focus"):
                 if field in run:
-                    run["deferred"][field] = run.pop(field)
+                    deferred[field] = run.pop(field)
+            run["deferred"] = deferred
             event(run, "queued")
             return None
         if op == "answer":

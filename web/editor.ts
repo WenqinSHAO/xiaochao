@@ -17,7 +17,7 @@ import { $, el, button } from "./ui";
 export type Block = { kind: string; id: string; text: string };
 export type Edit = {
   operation: "replace" | "insert" | "delete";
-  number: number;
+  number: number | string;
   base: Block | null;
   after: Block | null;
 };
