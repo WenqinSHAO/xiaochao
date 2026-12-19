@@ -1,5 +1,7 @@
 # Folio
 
+> **Write with an AI collaborator that works alongside you and changes nothing in your manuscript without your approval.**
+
 A local, single-editor writing workspace. Delegate a paragraph while you keep writing, ask for a coordinated revision in Assistant, or bring in evidence from project files.
 
 | What you want to do | Where to start |
@@ -88,7 +90,7 @@ While a request is working or its proposal awaits review, its marked and propose
 
 Editable blocks support inline Markdown formatting through the toolbar and shortcuts: bold, italic, strikethrough, inline code and links. Exports preserve this formatting: Markdown keeps the inline syntax and HTML renders it safely. Headings support levels 1–4.
 
-Folio marks the command’s position between the original manuscript blocks and records its section headings. Block numbers count nonempty publication text, including headings and list items. Blank lines and private notes are skipped. The numbers refer to the saved revision even if the draft changes before a queued task runs.
+Folio marks the command’s position between the original manuscript blocks and records its section headings. Block numbers count nonempty publication text, including headings and list items. Blank lines and private notes are skipped. The numbers refer to the saved revision even if the draft changes before a legacy queued task runs.
 
 **Short drafts** are supplied in full when the numbered blocks fit within 12,000 serialized characters. **Longer drafts** include both sides of the command, nearby headings, a sampled outline, wording matches and the opening as space permits. The instruction and prior exchange are separate from that budget. Clipped passages are read-only.
 
@@ -102,7 +104,7 @@ Choose **Propose edit** on an editorial note to send just that note as the instr
 
 ### Reviewing edits
 
-The preceding paragraph may be labelled **Near active command** while the agent decides where to work. When the agent signals its intended blocks, Folio highlights and locks them for this request. The lock does not change text or grant edit authority. Locked blocks are read-only until the request is accepted, rejected or stopped. You can keep writing in unlocked blocks. A queued task keeps its original snapshot, so a changed target still prevents stale edits from being applied.
+The preceding paragraph may be labelled **Near active command** while the agent decides where to work. When the agent signals its intended blocks, Folio highlights and locks them for this request. The lock does not change text or grant edit authority. Locked blocks are read-only until the request is accepted, rejected or stopped. You can keep writing in unlocked blocks. A legacy queued task keeps its original snapshot, so a changed target still prevents stale edits from being applied.
 
 **Discuss** on a pending single-block suggestion lets you ask why or request different wording. Folio sends the original request, target, suggestion, attached excerpts and up to four previous follow-ups. Stopping a follow-up leaves the suggestion available. **Add a reason** records an optional local decision note. Expand a resolved command to see the suggestion, exchanges, final wording and any reversal.
 
@@ -141,11 +143,11 @@ Autosave waits for a short typing pause. A stale browser revision or an unconfir
 
 Run `npm test` for the type check, build, Python tests and Playwright walkthrough. On Linux the walkthrough uses Google Chrome at the standard installation path when present. Otherwise install Playwright Chromium with `npx playwright install chromium`. Screenshots go to `test-results/`. Automated tests create disposable data directories.
 
-The smoke helpers exercise the default Codex backend. For a live project file test, run `python3 -m folio.smoke --output`. It creates and reads a small CSV in a disposable subdirectory. For other optional real model calls, run `python3 -m folio.smoke` for the backend, `python3 -m folio.smoke --command` for automatic passage selection, `python3 -m folio.smoke --examples` for translation and titles, `python3 -m folio.smoke --navigate` for a search and read across 240 synthetic paragraphs, `python3 -m folio.smoke --sources` for source-based proposals and to-dos or `npm run build && FOLIO_LIVE=1 node tests/browser.mjs` for the browser. These use disposable data and can consume account usage.
+The smoke helpers exercise the default Codex backend. For a live project file test, run `python3 -m folio.smoke --output`. It creates and reads a small CSV in a disposable subdirectory. For other optional real model calls, run `python3 -m folio.smoke` for the backend, `python3 -m folio.smoke --command` for automatic passage selection, `python3 -m folio.smoke --examples` for translation and titles, `python3 -m folio.smoke --navigate` for a search and read across 240 synthetic paragraphs, `python3 -m folio.smoke --sources` for source-based proposals and legacy to-dos or `npm run build && FOLIO_LIVE=1 node tests/browser.mjs` for the browser. These use disposable data and can consume account usage.
 
 ## Project documentation
 
 - [Build brief](BUILD.md) and [handoff](NEXT_SESSION.md) cover product goals, implemented scope, outstanding work and verification.
 - [Architecture review](ARCHITECTURE_REVIEW.md) and [context review](CONTEXT_REVIEW.md) explain the agent tools, proposal checks and manuscript selection.
 - [Document operations](DOCUMENT_OPERATIONS.md) defines the agent's document operations, schemas, locks and permission boundaries.
-- [Reuse review](REUSE_REVIEW.md) records dependency choices and the original upstream investigation.
+- [Reuse review](REUSE_REVIEW.md) records dependency choices.

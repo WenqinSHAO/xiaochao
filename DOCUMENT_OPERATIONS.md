@@ -64,6 +64,7 @@ Rules:
 ### Inline commands, editorial notes and command follow-ups
 
 An inline `@now`, source comment, `Propose edit` or command Reply follow-up returns:
+(Legacy queued `@todo` tasks remain readable and appear under To-dos.)
 
 ```json
 {
@@ -101,7 +102,7 @@ Review presentation:
   **Accept**, **Edit**, **Discuss** and **Reject**, with the original wording,
   current wording and suggestion.
 - A multi-block proposal, a single deletion, or a change of block kind is
-  presented as selectable change cards, like Document review: **Apply
+  presented as selectable change cards, like Assistant review: **Apply
   selected** applies the checked subset in one undo step and records the rest as
   not applied; **Reject all** discards the proposal. Multi-block proposals do
   not offer single-suggestion Discuss.
@@ -111,8 +112,8 @@ Review presentation:
 
 ### Assistant
 
-One prompt and one send action; there are no user-facing Discuss, Revise or
-Document mode buttons.
+One prompt and one send action; there are no user-facing mode buttons or
+context checkboxes.
 
 ```json
 {
@@ -153,7 +154,7 @@ Only for single-block pending suggestions.
 
 `mark_edit_scope` is advisory and acquires locks, not edit authority.
 
-- While working, an inline command or Document request may call
+- While working, an inline command or Assistant request may call
   `mark_edit_scope(blocks)` with complete supplied block numbers. It highlights
   and locks those blocks. A fixed inline/Assistant target locks immediately.
 - An inline command also locks its command note anchor until its result arrives.
@@ -165,7 +166,7 @@ Only for single-block pending suggestions.
   its lock. Answered and dismissed requests hold no lock.
 - One agent turn runs at a time, but pending proposals do not occupy the turn.
   Pending proposals may coexist on disjoint blocks. A new request that overlaps
-  a locked block is refused. A document-wide Document request is refused while
+  a locked block is refused. A document-wide Assistant request is refused while
   any block is locked.
 - Locks cover exact marked/proposed blocks. A heading lock does not implicitly
   lock its section body.
@@ -175,7 +176,7 @@ Only for single-block pending suggestions.
 | Capability | May change manuscript? | May change project files? | Notes |
 | --- | --- | --- | --- |
 | `manuscript_outline`, `search_manuscript`, `read_passage` | No | No | Read frozen revision, paged/bounded. Complete read blocks become eligible targets. |
-| `mark_edit_scope`, `list_project`, `search_project`, `read_artefact`, `search_artefact`, `read_source` | No | No | Scoped reads; project access requires explicit opt-in or a named/suggested file. |
+| `mark_edit_scope`, `list_project`, `search_project`, `read_artefact`, `search_artefact`, `read_source` | No | No | Scoped reads; Assistant and inline commands have project navigation tools by default, limited to visible project text formats. |
 | `write_artefact` | No | Create only | Relative path inside project folder; `.md`, `.txt`, `.csv`, `.tsv`, static `.svg`; collision creates numbered copy; at most 20 files per turn; not available in single-block revision requests or proposal follow-ups. |
 | `write_artefact` with `.svg` | No | New validated static image | SVG validation rejects scripts, DTD, external references, animation, images and event attributes. |
 | Codex built-in shell tool | Disabled | Disabled | Read-only sandbox, minimal environment, project directory as cwd. |
