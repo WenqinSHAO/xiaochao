@@ -214,6 +214,9 @@ def model_context(run):
     else:
         task = "Answer the question in plain text. Use the attached context and recent exchanges when available. Do not edit the manuscript."
         fields = {"answer": {"type": "string"}}
+    if run["context"].get("selection"):
+        task += (" The supplied selection is highlighted context, not a fixed target or the only context. "
+                 "Explore the draft and project files with your tools as needed.")
     if run.get("notes"):
         task += " Editorial notes and tasks are private context. Only act on them as directed by the writer."
     if run["mode"] in ("document", "command"):

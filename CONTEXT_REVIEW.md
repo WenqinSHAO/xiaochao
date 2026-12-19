@@ -4,7 +4,7 @@
 
 An inline command expresses timing and intent. Its position helps resolve phrases such as “above” and “here”. A queued task keeps the revision captured when written. [The context builder](folio/context.py) and [request assembly](folio/store.py) keep block IDs local for numbered requests and resolve references against the saved revision.
 
-### Inline commands and Document mode
+### Inline commands and Assistant
 
 1. **Number the public manuscript.** Count nonempty publication blocks, including headings and list items, starting at one. Preserve order and kind. A paragraph looks like `{"n":2,"kind":"p","text":"At six…"}`. Place a distinct `here` marker at the command. Include the number of preceding blocks, total count, heading path and first H1 number when present.
 2. **Fit the draft.** Send all public blocks when their serialized array fits 12,000 characters. For a longer draft, include a sampled outline of up to 16 headings, passages on either side, the heading path, title, nearby blocks, up to three wording matches and the opening as space permits. Mark clipped blocks with their offset and full length. The budget covers manuscript selection. Instructions, exchanges, notes and linked excerpts add to the total.
@@ -13,8 +13,8 @@ An inline command expresses timing and intent. Its position helps resolve phrase
 
 ### Other context choices
 
-- **Assistant Discuss and Revise** can include an attached block, the first outline page and further manuscript reads when draft access is enabled. Revise stays bound to its chosen block. A detached question can be sent without manuscript context.
-- **Draft & recent chat** supplies up to three eligible Assistant discussions, each limited to 1,000 characters of instruction and 3,000 of answer. **Notes & tasks** adds nonempty manuscript notes with position, status and any deferred task text. With notes disabled, previous discussions that shared notes are excluded. Supplying a task as context leaves its queue status alone.
+- **Assistant** receives the numbered draft, editorial notes (including `@note`) with position, status and deferred task text, up to three recent eligible answered discussions (instruction limited to 1,000 characters and answer to 3,000), project-file navigation tools and an optional highlighted selection/current paragraph. The selection is context, not an edit target or a restriction on tool exploration.
+- Assistant requests normally propose coordinated changes. When pending proposals already lock the document, the client sends an answer-only request and shows a notice that Assistant cannot propose document changes until pending proposals are resolved.
 - **Reply** on an inline answer uses a fresh snapshot and up to three earlier exchanges on that command. **Discuss** on a pending edit uses [a focused follow-up](folio/edits.py) with the original request, operation, base text, current suggestion, any attached excerpts and up to four previous follow-ups. That turn has no Folio navigation or file tools.
 - **Source references** include the selected passages and table headers where available. Codex can inspect their saved surroundings. Named paths, a single close filename suggestion and files created during the turn permit scoped project reads. Wider listing and search require **Project files**. See [the tool definitions](folio/tools.py) and [access controls](README.md#choosing-context).
 

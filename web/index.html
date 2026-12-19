@@ -76,12 +76,6 @@
               Import files
             </button>
           </div>
-          <label
-            class="read-scope"
-            title="Applies to new manuscript and Assistant requests in this tab"
-          >
-            <input id="explore" type="checkbox" /> Let Codex search project files
-          </label>
           <div id="annotation-warning" role="status" hidden></div>
           <div id="source-error" role="alert" hidden></div>
           <div id="source-list" tabindex="0" aria-label="Browse artefacts"></div>
@@ -96,7 +90,6 @@
             <div class="source-actions">
               <button id="comment" class="primary">Comment</button>
               <button id="source-now">@now</button>
-              <button id="source-todo">@todo</button>
               <button id="pin">Pin</button>
             </div>
           </div>
@@ -160,9 +153,6 @@
           <button id="locate-command" hidden title="Go to active command">
             <i data-icon="star"></i><span>Working…</span>
           </button>
-          <button id="revise" title="Revise current paragraph (Ctrl Enter)">
-            <i data-icon="pen"></i><span>Revise</span>
-          </button>
         </div>
         <div id="document-body">
           <nav id="outline" aria-label="Document headings" hidden></nav>
@@ -176,7 +166,7 @@
       <aside id="panel" hidden>
         <div class="panel-top">
           <i data-icon="star"></i>
-          <h2 id="panel-title">Codex</h2>
+          <h2 id="panel-title">Assistant</h2>
           <small id="adapter"></small>
           <div class="grow"></div>
           <button id="close" title="Close panel" aria-label="Close panel">
@@ -186,50 +176,16 @@
         <section id="log" aria-label="Conversation"></section>
         <section id="compose">
           <div class="box">
-            <div id="modes">
-              <button id="discuss"><i data-icon="chat"></i>Discuss</button
-              ><button id="rewrite"><i data-icon="pen"></i>Revise</button>
-              <button id="whole-draft">Document</button>
-            </div>
-            <div class="read-scope">
-              <label title="Allow manuscript reads and include recent document discussions"
-                ><input id="document-access" type="checkbox" checked /> Draft &amp; recent
-                chat</label
-              >
-              <label title="Include private notes and tasks in this Assistant request"
-                ><input id="include-notes" type="checkbox" /> Notes &amp; tasks</label
-              >
-              <label
-                title="Allow project file search for new Assistant and inline requests in this tab"
-                ><input id="project-access" type="checkbox" /> Project files</label
-              >
-            </div>
-            <div id="attachment">
-              <button
-                id="context"
-                title="Show the full paragraph"
-                aria-controls="excerpt"
-                aria-expanded="false"
-              ></button>
-              <button
-                id="remove-context"
-                aria-label="Remove passage"
-                title="Remove passage from question"
-              >
-                <i data-icon="close"></i>
-              </button>
-            </div>
-            <button id="attach" hidden>+ Attach current paragraph</button>
-            <div id="excerpt" hidden></div>
+            <div id="pending-notice" role="status" hidden></div>
             <textarea
               id="prompt"
               rows="3"
               maxlength="12000"
               aria-label="Instruction"
-              placeholder="Ask about this paragraph…"
+              placeholder="Ask, research, or review the draft…"
             ></textarea>
             <div class="send-row">
-              <small id="hint"></small>
+              <small id="scope">Draft · project files · notes</small>
               <div class="grow"></div>
               <button id="send" class="primary" aria-label="Send" title="Send (Ctrl Enter)">
                 <i data-icon="up"></i>
@@ -237,8 +193,7 @@
             </div>
           </div>
           <div class="privacy">
-            <span id="scope"></span
-            ><button id="preview-context" class="context-link" aria-haspopup="dialog">
+            <button id="preview-context" class="context-link" aria-haspopup="dialog">
               Preview context
             </button>
           </div>

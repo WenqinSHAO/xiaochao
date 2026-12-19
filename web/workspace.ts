@@ -575,7 +575,6 @@ export function workspace(ui: {
   for (const [id, prefix] of [
     ["comment", ""],
     ["source-now", "@now "],
-    ["source-todo", "@todo "],
   ])
     $("#" + id).onclick = () => {
       if (selection) comment({ selection }, prefix);

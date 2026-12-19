@@ -110,6 +110,29 @@ class ContextTest(unittest.TestCase):
             self.assertNotIn("approval", saved)
             self.assertEqual(saved["approvals"][-1]["decision"], "approve")
 
+    def test_assistant_document_focuses_selection_and_keeps_tools_available(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "test.sqlite")
+            doc = [dict(id="h", kind="h1", text="Title"),
+                   dict(id="a", kind="p", text="Alpha text."),
+                   dict(id="n", kind="note", text="Remember to check the citation.")]
+            run = store.change(dict(op="start", rev=1, doc=doc, mode="document", target="a",
+                                    selection="Alpha text.", document=True, notes=True,
+                                    projectAccess=True, prompt="Help with this"), "Codex")["run"]
+            self.assertEqual(run["context"]["focusedBlock"], 2)
+            self.assertEqual(run["context"]["selection"], "Alpha text.")
+            self.assertEqual(run["context"]["editorialNotes"][0]["text"],
+                             "Remember to check the citation.")
+            self.assertTrue(run["projectAccess"])
+            message = json.loads(run["modelContext"]["input"][0]["text"])
+            self.assertEqual(message["selection"], "Alpha text.")
+            tools = [tool["name"] for tool in run["modelContext"].get("tools", [])]
+            self.assertEqual(tools, [])
+            from folio.tools import readers
+            names = {tool["name"] for tool in readers(run)}
+            self.assertTrue({"search_manuscript", "read_passage", "read_artefact",
+                             "list_project", "search_project"} <= names)
+
     def test_preview_cannot_attach_notes_or_omit_revision_target(self):
         note = {"id": "note", "kind": "note", "text": "PRIVATE"}
         for mode in ["discuss", "revise"]:

@@ -22,15 +22,16 @@ export type Edit = {
   after: Block | null;
 };
 export type Shortcut = {
-  kind: "now" | "todo";
+  kind: "now" | "note" | "todo";
   commandId: string;
   instruction: string;
 };
 export function parseShortcut(line: string, commandId: string): Shortcut | null {
-  const match = /^@(now|todo|tdodo)(?:\s+(.+))?$/i.exec(line.trimEnd());
+  const match = /^@(now|todo|tdodo|note)(?:\s+(.+))?$/i.exec(line.trimEnd());
   if (!match) return null;
+  const word = match[1].toLowerCase();
   return {
-    kind: match[1].toLowerCase() === "now" ? "now" : "todo",
+    kind: word === "now" ? "now" : word === "note" ? "note" : "todo",
     instruction: match[2]?.trim() || "",
     commandId,
   };
@@ -80,7 +81,6 @@ export function editor(
     change: (action: string) => void;
     flush: () => void;
     select: () => void;
-    revise: () => void;
     linkedNote: (id: string) => boolean;
     shortcut: (command: Shortcut) => void;
     shortcutHint: (command: Shortcut) => string;
@@ -112,7 +112,7 @@ export function editor(
   let typedBlock: string | null = null;
   const choices = [
     ["@now", "Do this now"],
-    ["@todo", "Save for later"],
+    ["@note", "Save as editorial note"],
   ];
   let menuIndex = 0,
     dismissed = false;
@@ -158,6 +158,20 @@ export function editor(
     if (!command) return false;
     if (!dispatch || ui.shortcutBlocked(command)) return true;
     const { $from } = s.selection;
+    if (command.kind === "note") {
+      const instruction = command.instruction;
+      if (!instruction) return true;
+      const start = $from.start();
+      const tr = closeHistory(s.tr);
+      tr.insertText(instruction, start, $from.end());
+      tr.setNodeAttribute($from.before(), "kind", "note");
+      tr.split(start + instruction.length, 1,
+               [{ type: schema.nodes.block, attrs: { kind: "p", id: uuid() } }]);
+      typedBlock = null;
+      dispatch(tr.scrollIntoView());
+      view.dispatch(closeHistory(view.state.tr));
+      return true;
+    }
     if ($from.parent.attrs.kind === "note") {
       typedBlock = null;
       refresh();
@@ -277,10 +291,6 @@ export function editor(
           // A trailing noneditable note widget can confuse native End navigation.
           "Mod-End": (s, dispatch) => {
             dispatch?.(s.tr.setSelection(TextSelection.atEnd(s.doc)).scrollIntoView());
-            return true;
-          },
-          "Mod-Enter": () => {
-            ui.revise();
             return true;
           },
           ArrowDown: moveOption(1),
@@ -423,6 +433,25 @@ export function editor(
       toolbar();
     },
   });
+  function selectionContext() {
+    const state = view.state;
+    const { from, to } = state.selection;
+    if (from === to) {
+      const node = state.selection.$from.parent;
+      if (node.attrs?.id && node.attrs.kind && node.attrs.kind !== "note" && node.textContent.trim())
+        return { blockId: node.attrs.id as string, text: node.textContent.slice(0, 12000) };
+      return { blockId: null, text: "" };
+    }
+    const text = state.doc.textBetween(from, to, "\n", "\n");
+    if (!text.trim()) return { blockId: null, text: "" };
+    const ids: string[] = [];
+    state.doc.forEach((node, pos) => {
+      if (pos + node.nodeSize > from && pos < to && node.attrs.kind !== "note")
+        ids.push(node.attrs.id as string);
+    });
+    return { blockId: ids.length === 1 ? ids[0] : null, text: text.slice(0, 12000) };
+  }
+
   function locate(id: string) {
     let pos = -1;
     view.state.doc.forEach((n, p) => {
@@ -523,6 +552,7 @@ export function editor(
   return {
     get,
     current,
+    selectionContext,
     refresh,
     replace,
     applyEdits,

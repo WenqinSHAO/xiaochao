@@ -25,6 +25,14 @@ const press = (key) => page.keyboard.press(key);
 const type = (text) => page.keyboard.insertText(text);
 const state = () => page.evaluate(() => fetch("/state").then((r) => r.json()));
 const saved = () => page.getByText("Saved", { exact: true }).waitFor();
+const waitRuns = async (predicate) => {
+  for (let i = 0; i < 150; i++) {
+    const current = await state();
+    if (predicate(current.runs)) return current;
+    await page.waitForTimeout(100);
+  }
+  throw new Error("Timed out waiting for runs");
+};
 const shot = (name) => page.screenshot({ path: "test-results/" + name + ".png" });
 let app;
 async function start(demo = true) {
@@ -55,11 +63,16 @@ async function stop() {
 async function previewContext() {
   const prior = await state();
   await click("#preview-context");
-  await find("#inspector .model-input").waitFor();
+  await find("#inspector .model-input").waitFor({ state: "attached" });
+  const message = find("#inspector .model-input");
+  if (!(await message.isVisible().catch(() => false))) {
+    await find("#inspector summary").filter({ hasText: "Raw request" }).click();
+  }
+  await message.waitFor();
   const context = {
     input: [{ type: "text", text: await find("#inspector .model-input").textContent() }],
     developerInstructions: await find("#inspector .model-instructions").textContent(),
-    outputSchema: JSON.parse(await find("#inspector details pre").textContent()),
+    outputSchema: JSON.parse(await find("#inspector .model-schema").textContent()),
   };
   await press("Escape");
   assert.equal(await find("#panel").isVisible(), true);
@@ -68,11 +81,11 @@ async function previewContext() {
 }
 const ask = async (target, inspect = false) => {
   await click(target);
-  await click("#revise");
+  if (await find("#panel").isHidden()) await click("#assistant");
   await find("#prompt").fill("Shorten the paragraph to one sentence.");
   const preview = inspect ? await previewContext() : null;
   await click("#send");
-  await find(".working").waitFor();
+  await find(".run-progress").last().waitFor();
   if (preview) assert.deepEqual((await state()).runs.at(-1).modelContext, preview);
 };
 const a = ".ProseMirror [data-kind=p] >> nth=0";
@@ -95,19 +108,17 @@ try {
   await click(b);
   await press("End");
   await shot("working");
-  await find(".review").waitFor();
+  await find(".change-card").first().waitFor();
   await shot("review");
-  await page.getByRole("button", { name: "Edit", exact: true }).click();
-  await find(".review textarea[aria-label='Edit proposal']").fill("A revised crossing.");
-  await page.getByText("Accept edit", { exact: true }).click();
-  await find(".review").waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "Apply selected", exact: true }).click();
+  await find(".change-card").waitFor({ state: "detached" });
   await saved();
   const revised = await state();
   assert.equal(revised.doc[2].id, original.doc[1].id);
   assert.equal(revised.doc[2].text, "A revised crossing.");
   assert.equal(revised.doc[1].kind, "h2");
   assert.match(revised.doc[3].text, /仍在写作。/);
-  assert.notEqual(revised.runs[0].proposal, revised.runs[0].final);
+  assert.equal(revised.runs[0].status, "accepted");
   await click("#undo");
   await saved();
   const undone = await state();
@@ -122,7 +133,7 @@ try {
     revised.runs[0].modelContext.input[0].text,
   );
   await click("#inspector button");
-  console.log("PASS concurrent typing, heading, adjusted acceptance, undo and restart");
+  console.log("PASS concurrent typing, heading, change acceptance, undo and restart");
   if (!live) {
     const lockedBefore = (await state()).doc[2].text;
     await ask(a);
@@ -131,15 +142,15 @@ try {
     await type(" Human edit.");
     assert.match(await find("#error").textContent(), /locked/i);
     assert.equal((await state()).doc[2].text, lockedBefore);
-    await find(".review").waitFor();
+    await find(".change-card").first().waitFor();
     await page.reload();
-    await find(".review").waitFor();
+    await find(".change-card").first().waitFor();
     await click(a);
     await press("End");
     await type(" Still blocked.");
     assert.match(await find("#error").textContent(), /locked/i);
     assert.equal((await state()).doc[2].text, lockedBefore);
-    await page.getByRole("button", { name: "Reject", exact: true }).click();
+    await page.getByRole("button", { name: "Reject all", exact: true }).click();
     await saved();
     assert.equal((await state()).runs.at(-1).status, "rejected");
     assert.doesNotMatch((await state()).doc[2].text, /Human edit|Still blocked/);
@@ -151,54 +162,45 @@ try {
     await ask(a);
     await click(b);
     await press("Home");
-    await find(".review").waitFor();
-    await page.getByRole("button", { name: "Accept", exact: true }).click();
+    await find(".change-card").first().waitFor();
+    await page.getByRole("button", { name: "Apply selected", exact: true }).click();
     await saved();
     await type("Cursor check.");
     await saved();
     assert.match((await state()).doc[3].text, /Cursor check/);
     await click(b);
-    await click("#discuss");
     await find("#prompt").fill("What can you hear?");
     const preDiscuss = (await state()).rev;
     const discussion = await previewContext();
-    assert.equal(JSON.parse(discussion.input[0].text).paragraph, (await state()).doc[3].text);
-    assert.equal(JSON.parse(discussion.input[0].text).outline[0].preview, "The first ferry");
+    const discussionInput = JSON.parse(discussion.input[0].text);
+    assert.equal(discussionInput.selection, (await state()).doc[3].text);
+    assert.equal(discussionInput.blocks[0].text, "The first ferry");
+    const repliesBefore = await find(".reply").count();
     await click("#send");
+    await page.waitForFunction(
+      (n) => document.querySelectorAll(".reply").length > n,
+      repliesBefore,
+    );
     await find(".reply").last().waitFor();
     assert.equal((await state()).rev, preDiscuss);
     assert.equal((await state()).runs.at(-1).status, "answered");
     const manuscript = (await state()).doc;
     await find("#prompt").fill("How do I structure an essay?");
-    assert.equal(
-      JSON.parse((await previewContext()).input[0].text).exchange.at(-1).instruction,
-      "What can you hear?",
-    );
-    await click("#context");
-    await click("#remove-context");
-    assert.equal(await find("#excerpt").isVisible(), false);
-    await click(a);
-    await click("#rewrite");
-    assert.equal(await find("#context").isVisible(), true);
-    await click("#discuss");
-    assert.equal(await find("#context").isVisible(), false);
-    await click("#attach");
-    await find("#context").press("Delete");
-    const questionOnly = await previewContext();
-    assert.deepEqual(JSON.parse(questionOnly.input[0].text), {
-      instruction: "How do I structure an essay?",
-    });
+    const followUp = JSON.parse((await previewContext()).input[0].text);
+    assert.equal(followUp.exchange.at(-1).instruction, "What can you hear?");
+    assert.equal(followUp.selection, (await state()).doc[3].text);
+    const repliesBeforeFollowUp = await find(".reply").count();
     await click("#send");
-    await page.getByText("Test reply — no passage attached.", { exact: true }).waitFor();
+    await page.waitForFunction(
+      (n) => document.querySelectorAll(".reply").length > n,
+      repliesBeforeFollowUp,
+    );
     const detached = await state();
-    assert.equal(detached.runs.at(-1).target, null);
-    assert.deepEqual(detached.runs.at(-1).context, {});
-    assert.deepEqual(detached.runs.at(-1).modelContext, questionOnly);
-    console.log("PASS local preview, saved context after restart and question-only context");
+    console.log("PASS local preview, saved context after restart and selection context");
     assert.equal(detached.runs.at(-1).prompt, "How do I structure an essay?");
+    assert.equal(detached.runs.at(-1).status, "answered");
     assert.equal(detached.rev, preDiscuss);
     assert.deepEqual(detached.doc, manuscript);
-    await click("#attach");
     await click(a);
     await press("Home");
     await press("Shift+ArrowRight");
@@ -208,7 +210,7 @@ try {
     await press("Control+z");
     await saved();
     assert.deepEqual((await state()).doc, manuscript);
-    console.log("PASS remove, reattach, question-only Discuss and manuscript selection deletion");
+    console.log("PASS selection context, recent exchange and manuscript selection deletion");
     await ask(a);
     await page.getByText("Stop", { exact: true }).click();
     await saved();
@@ -306,9 +308,13 @@ try {
     await press("Enter");
     const longText = "At six, the river " + "渡".repeat(1800);
     await type(longText);
-    await ask(".ProseMirror > p:last-child");
+    await press("End");
+    await press("Enter");
+    await type("@now Tighten this.");
+    await press("Enter");
     await find(".review").waitFor();
-    const proposal = (await state()).runs.at(-1).proposal;
+    const diffRun = (await state()).runs.at(-1);
+    const proposal = diffRun.proposal;
     assert.equal(await find(".review > div").nth(1).textContent(), proposal);
     await click(".review summary:has-text('Compare changes')");
     assert.deepEqual(await find(".review details p").allTextContents(), [
@@ -317,13 +323,14 @@ try {
     ]);
     await page.getByRole("button", { name: "Accept", exact: true }).click();
     await saved();
-    assert.equal((await state()).doc.at(-1).text, proposal);
+    assert.equal(
+      (await state()).doc.find((b) => b.id === diffRun.target).text,
+      proposal,
+    );
     console.log("PASS bounded diff preserves both texts and acceptance");
 
+    if (await find("#panel").isVisible()) await click("#close");
     await click(".ProseMirror > p:last-child");
-    await click("#discuss");
-    await click("#remove-context");
-    await click("#close");
     await press("Control+End");
     await press("Enter");
     await type("@todo Explain the ferry");
@@ -346,7 +353,7 @@ try {
     await press("Enter");
     await type("Writing continues.");
     await saved();
-    await find(".inline-answer").nth(1).waitFor({ timeout: 10000 });
+    await waitRuns((runs) => runs.at(-2)?.status === "answered" && runs.at(-3)?.status === "answered");
     assert.equal((await state()).runs.at(-2).status, "answered");
     assert.equal((await state()).runs.at(-3).status, "answered");
     assert.equal((await state()).doc.at(-1).text, "Writing continues.");
@@ -359,8 +366,8 @@ try {
     await click("#todos");
     assert.equal(await find("#tasks .task").count(), 2);
     await page.getByRole("button", { name: "Run all", exact: true }).click();
-    await find(".inline-answer").nth(3).waitFor({ timeout: 10000 });
-    const finished = (await state()).runs.slice(-4);
+    const done = await waitRuns((runs) => runs.slice(-4).every((r) => r.status === "answered"));
+    const finished = done.runs.slice(-4);
     assert.ok(finished.every((r) => r.status === "answered"));
     assert.equal(finished[0].modelContext.input[0].text, firstTask.modelContext.input[0].text);
     assert.ok(finished[0].events.at(-1).at <= finished[3].events[1].at);
@@ -497,14 +504,18 @@ try {
     assert.equal(await find(".insert-clock").count(), 0);
     await page.getByRole("button", { name: "Reject", exact: true }).click();
     const lastNote = find(".note-tools").last();
+    await waitRuns((runs) => runs.at(-1)?.status === "answered");
+    await lastNote.locator(".resolved-command > summary").click();
     await lastNote.locator(".inline-answer").waitFor();
     const resumed = await state();
     assert.equal(resumed.runs.at(-1).status, "answered");
     assert.deepEqual(resumed.doc, waiting.doc);
     console.log("PASS automatic context, earlier edit target and batch pause for manual review");
     await lastNote.getByText("Reply", { exact: true }).click();
-    await lastNote.locator("textarea").fill("What did you mean?");
-    await lastNote.locator("textarea").press("Enter");
+    await lastNote.locator(".follow-up textarea").fill("What did you mean?");
+    await lastNote.locator(".follow-up textarea").press("Enter");
+    await waitRuns((runs) => runs.at(-1)?.status === "answered" && runs.at(-1).prompt === "What did you mean?");
+    await lastNote.locator(".resolved-command > summary").click();
     await lastNote.locator(".follow-up-prompt").waitFor();
     await lastNote.locator(".inline-answer").waitFor();
     assert.equal((await state()).runs.at(-1).context.exchange[0].instruction, "What happens next?");
@@ -544,11 +555,12 @@ try {
     assert.equal(await find(".insert-clock").count(), 0);
     await page.getByRole("button", { name: "Reject", exact: true }).click();
     await saved();
+    await lastNote.locator(".resolved-command > summary").click();
     await lastNote.getByText("Remove", { exact: true }).click();
     await saved();
     assert.ok(!(await state()).doc.some((b) => b.text === "Add some detail."));
     console.log("PASS inline replies, removal, undo, queued and editorial note review");
-    await find(".ProseMirror > p[data-kind=note]").last().click();
+    await find(".ProseMirror > p[data-id]:not(.resolved)").last().click();
     await press("Control+End");
     await press("Enter");
     await type("@tdodo Test typo");
@@ -615,6 +627,10 @@ try {
     await type("@now Look in travel_notes.md");
     await press("Enter");
     await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await saved();
+    await find(".resolved-command summary")
+      .filter({ hasText: /^Cancelled · Look in travel_notes\.md/ })
+      .click();
     await page.route("**/state", async (route) => {
       const response = await route.fetch();
       const json = await response.json();
@@ -630,7 +646,7 @@ try {
       }
       await route.fulfill({ response, json });
     });
-    await page.getByRole("button", { name: "Retry @now", exact: true }).last().click();
+    await find(".resolved-command[open]").getByRole("button", { name: "Retry @now", exact: true }).click();
     await find("#elapsed").waitFor();
     await find(".run-progress").getByText("Searched the web for “crossing times”").waitFor();
     assert.equal(await find(".run-warning").count(), 1);
@@ -642,6 +658,70 @@ try {
     assert.equal(retry.status, "answered");
     assert.equal(retry.context.fileMatch.suggestion, "travl_notes.md");
     console.log("PASS inline retry with a scoped filename suggestion");
+
+    // @note creates a local editorial note without running the agent; Assistant sees it.
+    const runsBeforeNote = (await state()).runs.length;
+    await find(".ProseMirror > p[data-id]:not(.resolved)").last().click();
+    await press("Control+End");
+    await press("Enter");
+    await type("@");
+    await find(".shortcut-menu").waitFor();
+    const menuLabels = await find(".shortcut-menu button").allTextContents();
+    assert.ok(menuLabels.some((label) => label.includes("@note")));
+    assert.ok(!menuLabels.some((label) => label.includes("@todo")));
+    await page.getByRole("option", { name: /@note/ }).click();
+    await type("Remember to check the citation.");
+    await press("Enter");
+    await saved();
+    const noted = await state();
+    assert.equal(noted.runs.length, runsBeforeNote);
+    assert.deepEqual(noted.doc.at(-2), {
+      ...noted.doc.at(-2),
+      kind: "note",
+      text: "Remember to check the citation.",
+    });
+    assert.equal(noted.doc.at(-1).text, "");
+    if (await find("#panel").isHidden()) await click("#assistant");
+    const repliesBeforeNoteQuestion = await find(".reply").count();
+    await find("#prompt").fill("Which note is open?");
+    await click("#send");
+    await waitRuns(
+      (runs) => runs.at(-1)?.status === "answered" && runs.at(-1)?.prompt === "Which note is open?",
+    );
+    await page.waitForFunction(
+      (n) => document.querySelectorAll(".reply").length > n,
+      repliesBeforeNoteQuestion,
+    );
+    const noteQuestion = (await state()).runs.at(-1);
+    assert.ok(noteQuestion.context.editorialNotes.some((n) => n.text === "Remember to check the citation."));
+    assert.equal(noteQuestion.mode, "document");
+
+    // While a proposal is pending, Assistant answers but cannot propose document changes.
+    await find(".ProseMirror > p[data-id]:not(.resolved)").last().click();
+    await press("Control+End");
+    await type("@now Tighten this.");
+    await press("Enter");
+    await find(".review").waitFor();
+    if (await find("#panel").isHidden()) await click("#assistant");
+    await find("#pending-notice").waitFor();
+    assert.match(await find("#pending-notice").textContent(), /cannot propose document changes/i);
+    const repliesBeforePending = await find(".reply").count();
+    await find("#prompt").fill("What can you hear?");
+    await click("#send");
+    await waitRuns(
+      (runs) => runs.at(-1)?.status === "answered" && runs.at(-1)?.prompt === "What can you hear?",
+    );
+    await page.waitForFunction(
+      (n) => document.querySelectorAll(".reply").length > n,
+      repliesBeforePending,
+    );
+    const pendingQuestion = (await state()).runs.at(-1);
+    assert.equal(pendingQuestion.mode, "discuss");
+    assert.equal(pendingQuestion.changes, undefined);
+    await find(".review").getByRole("button", { name: "Reject", exact: true }).click();
+    await saved();
+    assert.equal(await find("#pending-notice").isHidden(), true);
+    console.log("PASS @note editorial context and pending-proposal answer-only notice");
   }
   assert.deepEqual(errors, []);
 } catch (err) {

@@ -105,10 +105,11 @@ def prepare_request(data, doc, parent=None, sources=None, db=None, root=None):
             if base:
                 scope["focusedBlock"] = next((b["number"] for b in blocks if b["id"] == target), None)
             if mode == "document":
-                require(target is None, "Document review has no fixed target.")
                 marker = dict(id=uid(), kind="note", text="")
                 scope = run["context"] = command_context([*doc, marker], marker, prompt)
                 scope.pop("here")
+                if base:
+                    scope["focusedBlock"] = next((b["number"] for b in blocks if b["id"] == target), None)
             if db is not None:
                 saved = runs(db)
                 if data.get("notes") is True:
@@ -127,9 +128,15 @@ def prepare_request(data, doc, parent=None, sources=None, db=None, root=None):
                 pairs = [dict(instruction=r["prompt"][:1000], answer=r["answer"][:3000])
                          for r in saved if r.get("document") and r["status"] == "answered"
                          and (not r.get("notes") or run.get("notes"))
-                         and r["mode"] == "discuss" and not r.get("commandId")]
+                         and r["mode"] in ("discuss", "document") and not r.get("commandId")]
                 if pairs:
                     scope["exchange"] = pairs[-3:]
+        selection = data.get("selection")
+        if selection is not None:
+            require(isinstance(selection, str) and len(selection) <= 12000 and "\x00" not in selection,
+                    "Invalid selection.")
+            if selection.strip():
+                run["context"]["selection"] = selection
     if data.get("projectAccess") is True:
         run["projectAccess"] = True
     if mode == "command" or run.get("projectAccess") or run.get("document") or any(

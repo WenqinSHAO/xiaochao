@@ -6,8 +6,8 @@ Folio is a local, single-editor writing workspace powered by Codex App Server. T
 
 The original milestone below is a design reference. The following decisions take precedence where the design has evolved.
 
-- **Write in the manuscript.** Inline `@now` and `@todo` commands can accumulate while a turn or review is open. Run one turn at a time; pending reviews may coexist on non-overlapping locked blocks. Keep answers, follow-ups, decisions and removals local to the command. Inline proposals can contain one or several block changes and use the same selectable review as Document; see [document operations](DOCUMENT_OPERATIONS.md).
-- **Plan in Assistant.** Discuss answers questions. Revise targets one block. Document can propose an outline or coordinated edits to multiple public blocks. Let the writer choose the subset to apply in one undo step. Share notes and tasks only on explicit opt-in.
+- **Write in the manuscript.** Block-level `@now` commands run immediately; `@note` leaves an editorial note for later Assistant requests. Run one turn at a time; pending reviews may coexist on non-overlapping locked blocks. Keep answers, follow-ups, decisions and removals local to the command. Inline proposals can contain one or several block changes and use the same selectable review as Assistant; see [document operations](DOCUMENT_OPERATIONS.md).
+- **Plan in Assistant.** One prompt and send action handles research, answers and coordinated edits across multiple public blocks. Editorial notes, draft context, project-file tools and a highlighted selection are available without mode switches or checkboxes; while proposals are pending, Assistant answers without proposing changes. Let the writer choose the subset to apply in one undo step.
 - **Browse project files in Artefacts.** Link selected evidence to a manuscript note. Only explicit file creation produces an agent artefact. Preserve the source body while storing portable annotations in Markdown or plain text and companion files for tables. Keep chat replies in their conversation.
 - **Preserve decisions.** Keep the original suggestion, discussion, accepted wording or selected changes, optional reason and subsequent undo or redo. A reversal leaves the command resolved. Group typing for the history panel while retaining underlying revisions.
 - **Keep the remaining goals visible.** Arbitrary text-span edits, manual panel resizing, a separate reader preview, named checkpoints and project history management remain outside the implemented core. The project menu already supports creation, reopening and manuscript export. Pictures can be imported from disk or proposed as static SVG plots.
@@ -47,7 +47,7 @@ Default desktop layout is artefact on the left, document in the center, chat on 
 
 ## Concurrent work · visible targets, narrow writes
 
-**Context and edit authority are separate.** A question grants zero manuscript writes. An inline edit can propose multiple coordinated block changes; Assistant Revise remains fixed to one block, and Document can review multiple independent targets together. Surrounding text, the outline, applicable notes, source excerpts and requested extra materials can inform the answer. Make the initial request and later reads inspectable through **View context**. List additional material retrieved only when observable. Never imply these are verified attention traces. A context reference never expands the target. Every proposed change must stay within the requested mode and pass its own target checks.
+**Context and edit authority are separate.** A question grants zero manuscript writes. Inline and single-send Assistant edits can propose multiple coordinated block changes; Assistant switches to answer-only while document proposals are pending. Surrounding text, the outline, applicable notes, source excerpts and requested extra materials can inform the answer. Make the initial request and later reads inspectable through **View context**. List additional material retrieved only when observable. Never imply these are verified attention traces. A context reference never expands the target. Every proposed change must stay within the requested mode and pass its own target checks.
 
 | State | In the document | In chat |
 |---|---|---|
@@ -101,9 +101,9 @@ For example, dispatch on r1, human edits paragraph B making r2, the agent propos
 
 | Exercise | Expected result |
 | --- | --- |
-| Enter two `@now` commands and two `@todo` commands while writing. | The second immediate task waits its turn. The to-dos survive reopening. Run all pauses for review. |
+| Enter `@note` notes and `@now` commands while writing. | Notes persist without agent calls and appear in later Assistant context; immediate tasks run one at a time. |
 | Discuss a suggestion, request new wording and accept it. Undo and redo. | The command stays resolved. History preserves both proposals and both reversals. |
-| Enable Notes & tasks and ask Document for an outline. Accept a subset. | Only checked changes appear. One undo restores the prior draft. The task queue survives. |
+| Ask Assistant for an outline while editorial notes exist and proposals are pending. | Pending proposals show the answer-only notice; once resolved, only checked changes appear and one undo restores the prior draft. |
 | Import a picture and export both formats. | HTML embeds the image. Markdown contains a project-relative reference. Neither includes editorial notes. |
 
 Ship a one-command local start where practical, seed fixture, automated integrity tests, a short manual browser walkthrough and known limitations. Verify the three-panel layout at laptop width, narrow focus mode and keyboard navigation. Leave the next session a short record of decisions and open issues.

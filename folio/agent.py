@@ -19,13 +19,26 @@ def test_reply(run, store):
         return dict(answer="Test reply — I kept the original meaning.",
                     proposal="" if followup.endswith("?") else "By dawn the ferry had arrived.")
     if run["mode"] == "document":
-        blocks = run["context"]["blocks"]
-        if not blocks or "outline" in prompt:
+        scope = run["context"]
+        blocks = scope["blocks"]
+        lower = prompt.lower().strip()
+        if lower.endswith("?") or lower.startswith(
+                ("what ", "which ", "how ", "why ", "who ", "where ", "when ", "does ",
+                 "do ", "is ", "are ", "can ")):
+            return dict(answer="Test reply — simulated discussion.", changes=[])
+        if not blocks or "outline" in lower:
             changes = [dict(operation="insert", target=0, kind=kind, text=text) for kind, text in
                        [("h1", "The crossing"), ("h2", "Before dawn"), ("p", "A boat arrives.")]]
         else:
-            changes = [dict(operation="replace", target=b["number"], kind=b["kind"], text="Revised "+b["text"])
-                       for b in blocks if "offset" not in b][:2]
+            focused = scope.get("focusedBlock")
+            target = next((b for b in blocks if b["number"] == focused and "offset" not in b), None)
+            if target:
+                changes = [dict(operation="replace", target=target["number"], kind=target["kind"],
+                                text="A revised crossing.")]
+            else:
+                changes = [dict(operation="replace", target=b["number"], kind=b["kind"],
+                                text="Revised " + b["text"])
+                           for b in blocks if "offset" not in b][:2]
         return dict(answer="Test proposal for the draft.", changes=changes)
     if run["mode"] != "revise" and prompt == "make a timetable file":
         path = store.write_output(run["id"], "Times.csv", "Route,Time\nEast,06:00")

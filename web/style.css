@@ -1227,7 +1227,7 @@ del {
   content: "Source comment";
 }
 .ProseMirror .source-note[data-empty="true"]::after {
-  content: "Write a comment, @now or @todo…";
+  content: "Write a comment or @now…";
   color: var(--sub);
   pointer-events: none;
 }
@@ -1486,6 +1486,34 @@ del {
   color: var(--sub);
   background: var(--pale);
 }
+.ProseMirror [data-kind="note"].command-note.resolved:has(+ .note-tools .resolved-command) {
+  display: none;
+}
+.ProseMirror .note-tools:has(.resolved-command) {
+  margin: 2px 0 10px;
+  padding: 0 2px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.resolved-command {
+  font-size: 12px;
+}
+.resolved-command > summary {
+  cursor: pointer;
+  color: var(--sub);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 2px 0;
+}
+.resolved-command > summary:hover {
+  color: var(--rust);
+}
+.resolved-command .inline-answer,
+.resolved-command .follow-up-prompt {
+  padding: 4px 2px;
+  font-size: 12px;
+}
 .ProseMirror [data-kind="note"].command-note.resolved:not(:has(+ .note-tools details[open])) {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1612,4 +1640,23 @@ del {
 }
 .note-tools:has(.resolved-edit:not([open])) .note-actions {
   margin-left: auto;
+}
+
+.context-selection {
+  margin: 10px 0;
+}
+.context-selection blockquote {
+  margin: 6px 0;
+  padding: 6px 10px;
+  background: #f9ede3;
+  border-left: 3px solid var(--rust);
+  white-space: pre-wrap;
+}
+#pending-notice {
+  font-size: 12px;
+  color: var(--rust);
+  background: #f9ede3;
+  border-radius: 4px;
+  padding: 6px 8px;
+  margin-bottom: 8px;
 }

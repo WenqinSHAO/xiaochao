@@ -118,7 +118,7 @@ function raw(context: ModelContext, label: string) {
     el("h3", "Folio instructions"),
     el("pre", context.developerInstructions, "model-instructions"),
     el("h3", "Response schema"),
-    el("pre", JSON.stringify(context.outputSchema, null, 2)),
+    el("pre", JSON.stringify(context.outputSchema, null, 2), "model-schema"),
   );
   return section;
 }
@@ -312,6 +312,11 @@ export async function inspectContext(
     const message = context.input[0].text;
     const input = JSON.parse(message);
     body.replaceChildren();
+    if (typeof input.selection === "string" && input.selection.trim()) {
+      const selected = el("div", "", "context-selection");
+      selected.append(el("strong", "Highlighted selection"), el("blockquote", input.selection));
+      body.append(selected);
+    }
     if (input.editorialNotes) {
       const notes = el("details");
       notes.append(el("summary", "Shared notes and tasks · " + input.editorialNotes.length));
@@ -340,7 +345,7 @@ export async function inspectContext(
       } else manuscript(body, input);
       if (lookup)
         body.append(
-          raw(lookup.modelContext, "First request · Codex requested block " + lookup.number),
+          raw(lookup.modelContext, "First request · " + adapter + " requested block " + lookup.number),
         );
       for (const [i, step] of lookups.entries()) {
         body.append(
@@ -388,7 +393,7 @@ export async function inspectContext(
       );
     if (searches.length) {
       const row = el("details");
-      row.append(el("summary", "Codex web activity · " + searches.length));
+      row.append(el("summary", adapter + " web activity · " + searches.length));
       for (const search of searches)
         row.append(el("p", describeWeb(search)), el("pre", JSON.stringify(search, null, 2)));
       body.append(row);
@@ -407,13 +412,13 @@ export async function inspectContext(
       body.append(row);
     }
     if (evidence.length)
-      body.append(el("p", "Manuscript blocks cited by Codex · " + evidence.join(", ")));
+      body.append(el("p", "Manuscript blocks cited by " + adapter + " · " + evidence.join(", ")));
     if (adapter === "Test adapter")
       body.append(el("p", "Test adapter · Simulated request. No model call."));
     body.append(
       el(
         "p",
-        "Folio starts a fresh thread for each request. Codex may add its own instructions and runtime context outside this view.",
+        "A live backend may add its own context and instructions outside this view.",
         "meta",
       ),
     );

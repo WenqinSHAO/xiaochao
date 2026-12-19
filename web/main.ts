@@ -121,17 +121,7 @@ type Response = {
   rejected?: boolean;
   rejection?: string;
 };
-const includeNotes = $<HTMLInputElement>("#include-notes");
-const draftAccess = $<HTMLInputElement>("#document-access"),
-  projectAccess = $<HTMLInputElement>("#project-access"),
-  explore = $<HTMLInputElement>("#explore");
-function access() {
-  return {
-    document: draftAccess.checked || mode === "document",
-    notes: includeNotes.checked,
-    projectAccess: projectAccess.checked,
-  };
-}
+const assistantAccess = { document: true, notes: true, projectAccess: true };
 const prompt = $<HTMLTextAreaElement>("#prompt"),
   panel = $("#panel"),
   log = $("#log");
@@ -149,7 +139,7 @@ const statusName = (s: string) =>
     conflict: "Target changed",
     ready: "Ready to review",
     working: "Working…",
-    answered: "Discuss only",
+    answered: "Answered",
     accepted: "Accepted",
     rejected: "Rejected",
     cancelled: "Cancelled",
@@ -171,8 +161,7 @@ let rev = 0,
   adapter = "",
   runs: Run[] = [],
   ed: ReturnType<typeof editor>;
-let mode: Mode = "discuss",
-  busy = false,
+let busy = false,
   historyOpen = false,
   pending = false,
   dirty = false,
@@ -244,7 +233,6 @@ function reasonBox(r: Run) {
 }
 let targetMissing = false;
 let commandVersion = 0;
-let detached = false;
 let batch: string[] = [];
 let tasksOpen = false;
 const queued = () => runs.filter((r) => r.status === "queued");
@@ -256,9 +244,6 @@ function commandRun() {
 }
 function block(id: string) {
   return ed.get().find((b) => b.id === id);
-}
-function selected() {
-  return block(ed.current().id);
 }
 function alertUser(message = "") {
   $("#error").hidden = !message;
@@ -517,7 +502,7 @@ function latestAction(r: Run) {
       if (web) return describeWeb(web);
       break;
     case "blocked":
-      return "Codex is still working…";
+      return r.adapter + " is still working…";
     case "approval":
       return "Waiting for your approval…";
   }
@@ -542,7 +527,7 @@ function updateProgress(status: HTMLElement, r: Run) {
   timer.textContent =
     seconds < 60 ? seconds + "s" : Math.floor(seconds / 60) + "m " + (seconds % 60) + "s";
   const latest = status.querySelector<HTMLElement>(".last-action")!;
-  const label = latestAction(r) || "Codex is working…";
+  const label = latestAction(r) || r.adapter + " is working…";
   if (latest.textContent !== label) {
     latest.textContent = label;
     latest.title = label;
@@ -646,110 +631,52 @@ function openPanel(show: boolean, history = false) {
   panel.hidden = !show;
   $("#assistant").setAttribute("aria-expanded", String(show && !historyOpen));
   $("#history").setAttribute("aria-pressed", String(historyOpen));
-  $("#panel-title").textContent = historyOpen ? "Revision history" : "Codex";
+  $("#panel-title").textContent = historyOpen ? "Revision history" : "Assistant";
   $("#timeline").hidden = !historyOpen;
-  $("#adapter").textContent = adapter === "Codex" || historyOpen ? "" : adapter;
+  $("#adapter").textContent = historyOpen ? "" : adapter;
   log.hidden = historyOpen;
 
   compose();
   if (show && !historyOpen) log.scrollTop = log.scrollHeight;
 }
-function attachment(b: Block | undefined) {
-  if (
-    mode === "document" ||
-    !b ||
-    b.kind === "note" ||
-    (mode === "discuss" && (detached || !b.text))
-  )
-    return null;
-  return b;
-}
-function setDetached(value: boolean) {
-  detached = value;
-  draftAccess.checked = !value;
-  if (value) includeNotes.checked = false;
-  if (value) explore.checked = projectAccess.checked = false;
-  ed.refresh();
-  $("#excerpt").hidden = true;
-  compose();
-  prompt.focus();
+function pendingProposals() {
+  return runs.some((r) => active(r) && runLocks(r).size > 0);
 }
 function compose() {
-  const b = selected(),
-    w = working(),
-    command = commandRun();
+  const w = working(),
+    command = commandRun(),
+    blocked = pendingProposals();
   $("#assistant").classList.toggle(
     "has-work",
     runs.some((r) => active(r) && !r.commandId),
   );
   $("#locate-command").hidden = !command;
-  $("#revise").hidden = !!(w?.commandId);
   if (command)
     $("#locate-command span").textContent = command.status === "working" ? "Working…" : "Review";
   const count = queued().length;
   $("#task-count").textContent = count ? String(count) : "";
   $("#todos").hidden = !count;
-  const ok = !!b && b.kind !== "note";
+  $<HTMLButtonElement>("#preview-context").disabled = busy;
   prompt.disabled = busy || failed || !!w;
-  const revise = mode === "revise";
-  const empty = !b?.text;
   $("#compose").hidden = historyOpen || !!w;
-  $<HTMLButtonElement>("#revise").disabled = !ok || !!w || busy;
-  $("#revise span").textContent = empty ? "Draft" : "Revise";
-  $("#discuss").setAttribute("aria-pressed", String(mode === "discuss"));
-  $("#whole-draft").setAttribute("aria-pressed", String(mode === "document"));
-  draftAccess.disabled = mode === "document";
-  includeNotes.disabled = !draftAccess.checked;
-  if (includeNotes.disabled) includeNotes.checked = false;
-  $("#rewrite").setAttribute("aria-pressed", String(revise));
-  const passage = attachment(b);
-  $("#attachment").hidden = !passage && !revise;
-  $("#remove-context").hidden = revise || !passage;
-  $("#attach").hidden = mode === "document" || revise || !!passage || !ok || empty;
-  if (!passage) $("#excerpt").hidden = true;
-  $("#context").setAttribute("aria-expanded", String(!$("#excerpt").hidden));
-  const excerpt = passage ? before(passage) : revise ? "Choose a manuscript paragraph" : "";
-  $("#scope").textContent = passage
-    ? "1 block attached"
-    : revise
-      ? "Choose a block"
-      : draftAccess.checked
-        ? "Draft access"
-        : projectAccess.checked
-          ? "Project access"
-          : "Question only";
-  $<HTMLButtonElement>("#preview-context").disabled = busy || (revise && !passage);
-  $("#context").textContent = excerpt;
-  $("#excerpt").textContent = excerpt;
-  $("#hint").textContent =
-    mode === "document"
-      ? "Review edits across the draft"
-      : revise
-        ? empty
-          ? "Draft in empty block"
-          : "Replace this paragraph"
-        : "Discuss only · no edits";
-  prompt.placeholder =
-    mode === "document"
-      ? "Draft an outline or revise several sections…"
-      : revise
-        ? "How should this read?"
-        : passage
-          ? "Ask about this paragraph…"
-          : "Ask a question…";
+  $("#pending-notice").hidden = !blocked;
+  $("#pending-notice").textContent = blocked
+    ? "Pending proposals on the document. Assistant can answer and research, but cannot propose document changes until they are resolved."
+    : "";
+  $("#scope").textContent = blocked
+    ? "Answer and research only while proposals are pending"
+    : "Draft · project files · notes";
+  prompt.placeholder = blocked
+    ? "Ask or research while proposals are pending…"
+    : "Ask, research, or review the draft…";
   $<HTMLButtonElement>("#send").disabled =
-    (revise && !passage) || busy || !!w || !prompt.value.trim() || failed;
-}
-function setMode(m: Mode) {
-  mode = m;
-  if (m === "document") draftAccess.checked = true;
-  openPanel(true);
-  prompt.focus();
+    busy || !!w || !prompt.value.trim() || failed;
 }
 async function start() {
-  const b = attachment(selected());
-  if ((!b && mode === "revise") || busy || working() || failed || !prompt.value.trim()) return;
+  if (busy || working() || failed || !prompt.value.trim()) return;
   const instruction = prompt.value.trim();
+  const selection = ed.selectionContext();
+  const blocked = pendingProposals();
   alertUser();
   busy = true;
   compose();
@@ -757,15 +684,15 @@ async function start() {
   draft = undefined;
   const response = await change({
     op: "start",
-    target: b?.id ?? null,
-    mode,
+    mode: blocked ? "discuss" : "document",
+    target: blocked ? null : selection.blockId,
+    selection: selection.text || undefined,
     prompt: instruction,
-    ...access(),
+    ...assistantAccess,
   });
   busy = false;
   if (!failed && !response?.rejected) {
     prompt.value = "";
-    $("#excerpt").hidden = true;
     if (narrow()) openPanel(false);
   }
   compose();
@@ -909,7 +836,7 @@ function compare(r: Run & RevisionTarget, b: Block) {
             if (!failed) {
               ed.jump(r.target);
               prompt.value = r.prompt;
-              setMode("revise");
+              openPanel(true);
               await start();
             }
           },
@@ -1037,6 +964,91 @@ function inlineNote(id: string, task: Run | undefined, targetExists: boolean, ac
   area.dataset.note = id;
   const actions = el("div", "", "note-actions");
   const sources = task?.sources || sourceNotes.get(id);
+  if (task && !active(task) && task.status !== "queued") {
+    const record = document.createElement("details");
+    record.className = "resolved-command";
+    const label = task.undone
+      ? "Undone"
+      : task.answer && !task.proposal && !task.changes
+        ? "Answered"
+        : outcome(task);
+    const title = task.deferred?.text || task.prompt || "Command";
+    record.append(el("summary", label + " · " + title));
+    if (sources) {
+      const links = el("div", "", "source-links");
+      sources.forEach((pin, i) => {
+        const link = button(i + 1 + " · " + pin.title, () => side.open(pin.source, pin));
+        link.title = pin.text;
+        links.append(link);
+      });
+      record.append(links);
+    }
+    if (task.answer || task.error) {
+      const reply = agentResponse(task, "inline-answer");
+      reply.setAttribute("role", "status");
+      record.append(reply);
+    }
+    if (task.changes) {
+      for (const [idx, c] of task.changes.entries()) {
+        record.append(
+          el(
+            "p",
+            (task.selected?.includes(idx) ? "Applied" : "Not applied") +
+              " · " +
+              c.operation +
+              (c.number === "here"
+                ? " · at command"
+                : c.number
+                  ? " · block " + c.number
+                  : " · start of draft"),
+          ),
+        );
+        if (c.base && c.operation !== "insert") record.append(el("del", c.base.text), el("br"));
+        if (c.after) record.append(el("ins", c.after.text), el("br"));
+      }
+    }
+    if (task.proposal) {
+      record.append(el("p", "Original suggestion"), el("blockquote", task.originalProposal || task.proposal));
+      transcript(task, record);
+      if (task.final) record.append(el("p", "Accepted wording"), el("blockquote", task.final));
+    }
+    if (task.deferred) record.append(el("p", "Deferred · " + task.deferred.text));
+    if (task.parentId) {
+      const prior = el("details");
+      prior.append(el("summary", "Earlier exchanges"));
+      for (const earlier of runs) {
+        if (earlier.id === task.id) break;
+        if (earlier.commandId === task.commandId && earlier.answer)
+          prior.append(el("strong", earlier.prompt), el("p", earlier.answer), savedContext(earlier));
+      }
+      record.append(prior, el("div", task.prompt, "follow-up-prompt"));
+    }
+    if (task.reason) record.append(el("p", task.reason));
+    for (const outcomeItem of task.outcomes || [])
+      record.append(el("small", outcomeItem.action + " · r" + outcomeItem.revision + " "));
+    const inside = el("div", "", "note-actions");
+    if (task.answer && !working())
+      inside.append(
+        button("Reply", () => {
+          if (!record.querySelector(".follow-up")) record.append(followUp(task));
+          record.querySelector<HTMLTextAreaElement>(".follow-up textarea")?.focus();
+        }),
+      );
+    if (
+      task.shortcut === "now" &&
+      !task.parentId &&
+      !working() &&
+      ["failed", "interrupted", "cancelled"].includes(task.status)
+    )
+      retryCommand(id, inside);
+    inside.append(
+      button("Remove", () => removeNote(id, task)),
+    );
+    inside.append(savedContext(task));
+    record.append(inside);
+    area.append(record);
+    return area;
+  }
   if (sources) {
     const links = el("div", "", "source-links");
     sources.forEach((pin, i) => {
@@ -1224,7 +1236,7 @@ function decorations(doc: Node) {
     let label = "";
     if (w && w.mode !== "revise" && w.status === "working") {
       label = marked.has(id)
-        ? "Codex drafting"
+        ? w.adapter + " drafting"
         : !marked.size && id === near
           ? "Near active command"
           : "";
@@ -1258,7 +1270,7 @@ function decorations(doc: Node) {
     const action =
       sourceNotes.has(id) && parseShortcut(node.textContent, id)?.kind === "todo"
         ? "Queue to-do"
-        : "Ask Codex";
+        : "Ask Assistant";
     if (!task && sourceNotes.has(id)) {
       out.push(
         Decoration.node(pos, pos + node.nodeSize, {
@@ -1385,11 +1397,12 @@ function savedContext(r: Run) {
 function shortcutBlocked(command: Shortcut) {
   if (commandVersion !== 4) return "Restart Folio to enable commands. Shift+Enter keeps this text.";
   if (failed) return "Saving is unavailable. Keep this line until reconnected.";
-  if (!command.instruction) return "Type an instruction.";
+  if (!command.instruction) return command.kind === "note" ? "Type a note." : "Type an instruction.";
   if (command.instruction.length > 12000) return "Shorten this instruction to 12,000 characters.";
   return "";
 }
 function shortcutHint(command: Shortcut) {
+  if (command.kind === "note") return "Enter · Save note   /   Shift+Enter · Keep text";
   const operation =
     command.kind === "todo" ? "Save for later" : working() || busy ? "Run next" : "Run now";
   return "Enter · " + operation + " · Auto-select passages   /   Shift+Enter · Keep text";
@@ -1415,7 +1428,7 @@ async function submitShortcut(
     attached: !parentId && sourceNotes.has(commandId) && block(commandId)?.kind === "note",
     commandId,
     parentId,
-    projectAccess: projectAccess.checked,
+    projectAccess: true,
     prompt: instruction,
   });
   if (!queue) busy = false;
@@ -1644,9 +1657,9 @@ function conversation() {
       actions.append(
         button("Use instruction again", () => {
           if (r.target) ed.jump(r.target);
-          if (r.mode === "discuss") detached = !r.target;
           prompt.value = r.prompt;
-          setMode(r.mode === "document" ? "document" : r.mode === "revise" ? "revise" : "discuss");
+          openPanel(true);
+          prompt.focus();
         }),
       );
     }
@@ -1797,7 +1810,7 @@ async function sourceRequest(commandId: string, preview: boolean) {
   if (!preview) return;
   const data = {
     op: "preview",
-    projectAccess: projectAccess.checked,
+    projectAccess: true,
     attached: true,
     commandId,
     shortcut: kind,
@@ -1859,9 +1872,6 @@ async function boot() {
     select: compose,
     decorations,
     flush,
-    revise: () => {
-      if (!working()) setMode("revise");
-    },
   });
   side = workspace({
     request,
@@ -1880,10 +1890,6 @@ async function boot() {
     else if (block(r.commandId)?.kind === "note") ed.jump(r.commandId);
     else openPanel(true);
   };
-  $("#revise").onclick = () => setMode("revise");
-  $("#discuss").onclick = () => setMode("discuss");
-  $("#whole-draft").onclick = () => setMode("document");
-  $("#rewrite").onclick = () => setMode("revise");
   $("#todos").onclick = () => {
     if (narrow()) openPanel(false);
     if (side.overlay()) side.close();
@@ -1896,38 +1902,20 @@ async function boot() {
     openPanel(false);
     ed.view.focus();
   };
-  $("#context").onclick = () => {
-    $("#excerpt").hidden = !$("#excerpt").hidden;
-    $("#context").setAttribute("aria-expanded", String(!$("#excerpt").hidden));
-  };
-  draftAccess.onchange = compose;
-  projectAccess.onchange = () => {
-    explore.checked = projectAccess.checked;
-    compose();
-  };
-  explore.onchange = () => {
-    projectAccess.checked = explore.checked;
-    compose();
-  };
-  $("#remove-context").onclick = () => setDetached(true);
-  $("#attach").onclick = () => setDetached(false);
-  $("#attachment").onkeydown = (e) => {
-    if (mode === "discuss" && (e.key === "Backspace" || e.key === "Delete")) {
-      e.preventDefault();
-      setDetached(true);
-    }
-  };
   $("#preview-context").onclick = () => {
-    const passage = attachment(selected());
+    const instruction = prompt.value.trim();
+    const selection = ed.selectionContext();
+    const blocked = pendingProposals();
+    const requestMode = blocked ? "discuss" : "document";
     const preview = request("/preview", {
-      mode,
-      target: passage?.id ?? null,
-      passage,
-      ...access(),
-      doc: draftAccess.checked ? ed.get() : undefined,
-      prompt: prompt.value.trim(),
+      mode: requestMode,
+      target: blocked ? null : selection.blockId,
+      selection: selection.text || undefined,
+      prompt: instruction,
+      ...assistantAccess,
+      doc: ed.get(),
     });
-    void inspectContext(preview, mode, adapter);
+    void inspectContext(preview, requestMode, adapter);
   };
   $("#send").onclick = start;
   prompt.oninput = compose;

@@ -36,7 +36,7 @@ Every document mutation is a `Change` object:
 
 | Operation | Meaning | Target | Kind | Text |
 | --- | --- | --- | --- | --- |
-| `insert` | Add a new block after the target anchor. | Anchor block, `"here"` (command anchor) or `0` for start of document in Document mode. | Kind of new block. | Nonempty single line. |
+| `insert` | Add a new block after the target anchor. | Anchor block, `"here"` (command anchor), or `0` for start of document in Assistant proposals. | Kind of new block. | Nonempty single line. |
 | `replace` | Replace an existing block in place, preserving its ID. | One complete public block. | Kind of resulting block (usually unchanged). | Nonempty single line. |
 | `delete` | Remove an existing public block. | One complete public block. | Block kind. | Empty string. |
 
@@ -60,7 +60,7 @@ Rules:
 
 ### Inline commands, editorial notes and command follow-ups
 
-An inline `@now`, `@todo`, note, source comment or Reply follow-up returns:
+An inline `@now`, source comment, `Propose edit` or command Reply follow-up returns:
 
 ```json
 {
@@ -106,21 +106,14 @@ Review presentation:
   `text`) remain readable by the server for stored runs and compatibility, but
   the model contract uses `answer | changes | todo`.
 
-### Assistant Revise
+### Assistant
 
-Fixed target public block, including an empty paragraph for drafting.
-
-- Result: one replacement text for that block.
-- Cannot insert, delete, change kind or move to another block.
-- No file-creation tool.
-
-### Assistant Document
-
-Whole draft with numbered public blocks.
+One prompt and one send action; there are no user-facing Discuss, Revise or
+Document mode buttons.
 
 ```json
 {
-  "answer": "<brief answer>",
+  "answer": "<brief answer or research response>",
   "changes": [Change with integer target]
 }
 ```
@@ -129,6 +122,17 @@ Whole draft with numbered public blocks.
   or replaces/deletes block N.
 - Zero or more changes may be proposed; the writer selects a subset to apply or
   rejects all. Empty changes is an answer-only result.
+- Assistant requests include the numbered draft, editorial notes (including
+  `@note`), recent eligible answers and tools for manuscript/project navigation.
+  A selected passage or current paragraph is supplied as highlighted context;
+  it is not the only context and does not restrict tool exploration.
+- When one or more proposals are pending on the document, the composer shows a
+  notice that Assistant cannot propose document changes; the request runs in
+  answer-only form (no `changes`) until pending proposals are accepted or
+  rejected. Editor locks still allow research and answering.
+- A legacy single-block revision request remains available to the server API
+  and inline single-block proposals: fixed target, one replacement, no file
+  tools. It is not a separate visible Assistant mode.
 
 ### Discuss on a pending suggestion
 
@@ -148,7 +152,7 @@ Only for single-block pending suggestions.
 
 - While working, an inline command or Document request may call
   `mark_edit_scope(blocks)` with complete supplied block numbers. It highlights
-  and locks those blocks. Revise locks its fixed target immediately.
+  and locks those blocks. A fixed inline/Assistant target locks immediately.
 - An inline command also locks its command note anchor until its result arrives.
 - Once a proposal exists, all blocks targeted by its `changes` (or single
   replace target) are locked.
@@ -169,7 +173,7 @@ Only for single-block pending suggestions.
 | --- | --- | --- | --- |
 | `manuscript_outline`, `search_manuscript`, `read_passage` | No | No | Read frozen revision, paged/bounded. Complete read blocks become eligible targets. |
 | `mark_edit_scope`, `list_project`, `search_project`, `read_artefact`, `search_artefact`, `read_source` | No | No | Scoped reads; project access requires explicit opt-in or a named/suggested file. |
-| `write_artefact` | No | Create only | Relative path inside project folder; `.md`, `.txt`, `.csv`, `.tsv`, static `.svg`; collision creates numbered copy; at most 20 files per turn; not available in Revise or proposal follow-ups. |
+| `write_artefact` | No | Create only | Relative path inside project folder; `.md`, `.txt`, `.csv`, `.tsv`, static `.svg`; collision creates numbered copy; at most 20 files per turn; not available in single-block revision requests or proposal follow-ups. |
 | `write_artefact` with `.svg` | No | New validated static image | SVG validation rejects scripts, DTD, external references, animation, images and event attributes. |
 | Codex built-in shell tool | Disabled | Disabled | Read-only sandbox, minimal environment, project directory as cwd. |
 | DeepSeek backend | Disabled | Disabled | Thin Chat Completions tool loop; no shell tool, only scoped Folio tools, optional Search/Fetch web tools and `submit_result`. |

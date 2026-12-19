@@ -33,6 +33,15 @@ const shot = (name) => page.screenshot({ path: "test-results/" + name + ".png" }
 const state = () => page.evaluate(() => fetch("/state").then((r) => r.json()));
 const click = (s) => find(s).click();
 const saved = () => page.getByText("Saved", { exact: true }).waitFor();
+const settled = () =>
+  page.waitForFunction(() =>
+    fetch("/state")
+      .then((r) => r.json())
+      .then((s) => {
+        const run = s.runs.at(-1);
+        return run && !["working", "queued"].includes(run.status);
+      }),
+  );
 async function add(name, text) {
   await find("#source-file").setInputFiles({
     name,
@@ -173,6 +182,7 @@ try {
   await saved();
   const prior = await state();
   assert.equal(prior.doc[6].text, "first ferry");
+  await find(".resolved-command summary").first().click();
   await find(".source-links button").first().click();
   await find("#source-body strong mark").first().waitFor();
   assert.equal(await find("#source-body mark").first().textContent(), "first ferry");
@@ -188,7 +198,11 @@ try {
   await find("#pinned .pin-row").first().getByRole("button", { name: /Unpin/ }).click();
   await page.waitForFunction(() => document.querySelectorAll(".pin-row").length === 1);
   await find(".note-actions").getByText("Run", { exact: true }).click();
-  await find(".inline-answer").waitFor();
+  await settled();
+  const answered = find(".resolved-command summary").filter({ hasText: /^Answered · Review/ });
+  await answered.waitFor();
+  await answered.click();
+  await find(".resolved-command .inline-answer").waitFor();
   const rerun = (await state()).runs.at(-1);
   assert.equal(rerun.context.sources.length, 2);
   assert.equal(rerun.status, "answered");
@@ -196,7 +210,6 @@ try {
   const filesBeforeChat = await find("#sources option").allTextContents();
   assert.ok(!filesBeforeChat.includes("Check the timetable later"));
   if (await find("#panel").isHidden()) await click("#assistant");
-  await click("#discuss");
   await find("#prompt").fill("Which detail stands out?");
   await click("#send");
   await find("#log .reply").last().waitFor();
@@ -211,7 +224,7 @@ try {
   await click('#source-list button[title="research/Notes.md"]');
   await find("#source-body h1").waitFor();
   await select("#source-body h1", "New version");
-  await writeComment("#source-todo", "Check this again");
+  await writeComment("#comment", "@todo Check this again");
   await page.keyboard.press("Enter");
   await find("#todos").waitFor();
   const todo = (await state()).runs.at(-1);
@@ -266,7 +279,11 @@ try {
   await select("#source-body", "website");
   await writeComment("#source-now", "How reliable is this?");
   await page.keyboard.press("Enter");
-  await find(".inline-answer").last().waitFor();
+  await settled();
+  const answeredNow = find(".resolved-command summary").filter({ hasText: /^Answered · How reliable/ });
+  await answeredNow.waitFor();
+  await answeredNow.click();
+  await find(".resolved-command[open] .inline-answer").waitFor();
   await page.waitForFunction(() => document.querySelectorAll(".inline-answer").length === 2);
   const immediate = (await state()).runs.at(-1);
   assert.equal(immediate.shortcut, "now");
@@ -280,21 +297,24 @@ try {
   await select("#source-body", "An");
   await writeComment("#source-now", "Make a timetable file");
   await page.keyboard.press("Enter");
+  await settled();
   await click("#browse");
   await find("#source-list button").filter({ hasText: "Times.csv" }).click();
   await find("#source-body td").first().waitFor();
   assert.equal(await find("#source-body td").last().textContent(), "06:00");
   assert.match(readFileSync(join(project, "Times.csv"), "utf8"), /East,06:00/);
-  await find(".inline-answer button").filter({ hasText: "Times.csv" }).waitFor();
+  const answeredFile = find(".resolved-command summary").filter({ hasText: /^Answered · Make a timetable/ });
+  await answeredFile.waitFor();
+  await answeredFile.click();
+  const fileRecord = find(".resolved-command").filter({ hasText: /Answered · Make a timetable/ });
+  await fileRecord.locator(".inline-answer button").filter({ hasText: "Times.csv" }).waitFor();
   assert.match(
-    await find(".inline-answer")
-      .filter({ has: find("button").filter({ hasText: "Times.csv" }) })
-      .textContent(),
+    await fileRecord.locator(".inline-answer").textContent(),
     /Saved the timetable in Times\.csv/,
   );
   await shot("agent-file");
   await click("#browse");
-  await find(".inline-answer button").filter({ hasText: "Times.csv" }).click();
+  await fileRecord.locator(".inline-answer button").filter({ hasText: "Times.csv" }).click();
   await find("#source-body td").first().waitFor();
   assert.equal(await find("#sources option").filter({ hasText: "Times.csv" }).count(), 1);
   await page.setViewportSize({ width: 390, height: 780 });
@@ -391,9 +411,9 @@ try {
   assert.equal(accepted.final, "By dawn the ferry had arrived.");
   await click("#undo");
   await saved();
-  await find(".resolved-edit")
+  await find(".resolved-command summary")
     .last()
-    .getByText(/Undone/)
+    .filter({ hasText: /Undone/ })
     .waitFor();
   await click("#redo");
   await saved();
@@ -416,8 +436,6 @@ try {
     ["queued", "queued"],
   );
   await click("#assistant");
-  await click("#whole-draft");
-  await find("#include-notes").check();
   await find("#prompt").fill("Make an outline");
   await click("#preview-context");
   await find("#inspector")
