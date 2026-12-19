@@ -727,21 +727,6 @@ del {
 .ProseMirror .command-note[data-action="todo"]::before {
   color: #49624e;
 }
-.insert-clock {
-  margin-top: 12px;
-  font:
-    14px/1.5 "Lato",
-    system-ui,
-    sans-serif;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  color: var(--rust);
-}
-.insert-clock button {
-  text-decoration: underline;
-  color: var(--ink);
-}
 #tasks {
   position: sticky;
   top: 0;
@@ -1509,6 +1494,26 @@ del {
 .ProseMirror .command-note.resolved::before {
   display: inline;
   margin-right: 8px;
+}
+.approval-request {
+  border: 1px solid #d8c7ad;
+  background: #f8f2e7;
+  padding: 12px 14px;
+  margin: 10px 0;
+  font:
+    14px/1.5 system-ui,
+    sans-serif;
+}
+.approval-request p {
+  margin: 6px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.approval-detail {
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 12px;
 }
 .proposal-turn,
 .change-card {

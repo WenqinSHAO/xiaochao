@@ -18,7 +18,7 @@ def document_schema():
 
 def feedback_context(r, prompt):
     message = dict(request=r["prompt"], instruction=prompt, operation=r["operation"],
-                   original=r["base"]["text"], proposal=r["proposal"],
+                   original="" if r.get("insertId") else r["base"]["text"], proposal=r["proposal"],
                    discussion=[{k: pair.get(k) for k in ("instruction", "answer", "proposal")}
                                for pair in r.get("discussion", [])[-4:]])
     if r.get("sources"):

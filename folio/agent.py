@@ -74,6 +74,56 @@ WRITE_ARTEFACT = {
 }
 
 
+APPROVALS = {
+    "item/commandExecution/requestApproval",
+    "item/fileChange/requestApproval",
+    "item/permissions/requestApproval",
+    "execCommandApproval",
+    "applyPatchApproval",
+}
+
+
+def approval_info(method, params):
+    params = params if isinstance(params, dict) else {}
+    if method in ("item/commandExecution/requestApproval", "execCommandApproval"):
+        command = params.get("command")
+        if isinstance(command, list):
+            command = " ".join(str(part) for part in command)
+        detail = command if isinstance(command, str) else ""
+        if params.get("reason"):
+            detail = (detail + "\n" if detail else "") + str(params["reason"])
+        return "Agent requests permission to run a command", detail[:1000]
+    if method in ("item/fileChange/requestApproval", "applyPatchApproval"):
+        detail = params.get("reason") or ""
+        if not detail:
+            if params.get("grantRoot"):
+                detail = "Access under " + str(params["grantRoot"])
+            elif isinstance(params.get("fileChanges"), dict):
+                detail = ", ".join(list(params["fileChanges"])[:20])
+        return "Agent requests permission to change files", str(detail)[:1000]
+    if method == "item/permissions/requestApproval":
+        detail = params.get("reason") or "Additional file system or network permissions."
+        return "Agent requests additional permissions", str(detail)[:1000]
+    return "Agent requests approval", ""
+
+
+def approval_response(method, params, decision):
+    params = params if isinstance(params, dict) else {}
+    allow = decision == "approve"
+    if method in ("item/commandExecution/requestApproval", "item/fileChange/requestApproval"):
+        return {"decision": "accept" if allow else "decline"}
+    if method == "item/permissions/requestApproval":
+        permissions = params.get("permissions") if isinstance(params.get("permissions"), dict) else {}
+        if allow:
+            return {"permissions": {"fileSystem": permissions.get("fileSystem"),
+                                    "network": permissions.get("network")}, "scope": "turn"}
+        return {"permissions": {"fileSystem": None, "network": None}, "scope": "turn"}
+    if method in ("execCommandApproval", "applyPatchApproval"):
+        return {"decision": "approved" if allow else
+                {"denied": {"rejection": "Denied by the writer."}}}
+    return {"decision": "decline"}
+
+
 IDLE_SECONDS = 300
 TURN_SECONDS = 1800
 # Observe notification names only. Never retain reasoning or incomplete model output.
@@ -98,7 +148,8 @@ def live_reply(run, stop, record, store):
         context = run["discussion"][-1]["modelContext"] if run.get("reviewing") else run["modelContext"]
         thread = rpc.request("thread/start", {
             "cwd": cwd, "sandbox": "read-only", "approvalPolicy": "on-request", "ephemeral": True,
-            "environments": [], "config": {"project_doc_max_bytes": 0},
+            "environments": [], "config": {"project_doc_max_bytes": 0,
+                                             "features": {"shell_tool": False}},
             "dynamicTools": tools,
             "developerInstructions": context["developerInstructions"]})
         tid = thread["thread"]["id"]
@@ -113,6 +164,7 @@ def live_reply(run, stop, record, store):
         record({"turn": turn_id})
         started = last_activity = time.monotonic()
         final = ""
+        pending_events = []
         while True:
             now = time.monotonic()
             if stop.is_set() or now - started >= TURN_SECONDS or now - last_activity >= IDLE_SECONDS:
@@ -125,10 +177,13 @@ def live_reply(run, stop, record, store):
                 if now - started >= TURN_SECONDS:
                     raise Invalid("Codex reached the 30-minute turn limit. Try a smaller request.")
                 raise Invalid("No Codex activity for 5 minutes. Your writing is saved. Check the context and retry.")
-            try:
-                msg = events.get(timeout=.2)
-            except queue.Empty:
-                continue
+            if pending_events:
+                msg = pending_events.pop(0)
+            else:
+                try:
+                    msg = events.get(timeout=.2)
+                except queue.Empty:
+                    continue
             method, p = msg.get("method"), msg.get("params", {})
             if "id" in msg:
                 if (method == "item/tool/call" and p.get("tool") in {t["name"] for t in tools}
@@ -152,6 +207,37 @@ def live_reply(run, stop, record, store):
                         record({"toolFailure": {"tool": p["tool"], "arguments": operands, "error": message}})
                     last_activity = time.monotonic()
                     rpc.respond(msg["id"], {"success": ok, "contentItems": [{"type": "inputText", "text": message}]})
+                    continue
+                if method in APPROVALS and p.get("threadId") in (None, tid):
+                    title, detail = approval_info(method, p)
+                    try:
+                        approval_id = store.request_approval(run["id"], method, title, detail, p)
+                    except Invalid as exc:
+                        rpc.respond(msg["id"], error={"code": -32000, "message": str(exc)})
+                        raise Invalid(str(exc)) from None
+                    waiting_since = time.monotonic()
+                    decision = None
+                    while decision is None:
+                        if stop.is_set():
+                            return
+                        state = store.approval_state(run["id"], approval_id)
+                        if state.get("closed"):
+                            return
+                        decision = state.get("decision")
+                        if decision:
+                            break
+                        try:
+                            late = events.get(timeout=.15)
+                        except queue.Empty:
+                            continue
+                        if late.get("method") == "folio/disconnected":
+                            raise Invalid("Codex disconnected. Your writing is saved locally.")
+                        pending_events.append(late)
+                    waited = time.monotonic() - waiting_since
+                    started += waited
+                    last_activity = time.monotonic()
+                    rpc.respond(msg["id"], approval_response(method, p, decision))
+                    store.clear_approval(run["id"], approval_id)
                     continue
                 rpc.respond(msg["id"], error={"code": -32601, "message": "Unsupported in Folio"})
                 raise Invalid("Codex requested an unsupported operation or approval.")
@@ -228,6 +314,8 @@ class Agent:
             update(error=message)
         except (OSError, ValueError, KeyError, TypeError):
             update(error="No valid reply from Codex. Check the CLI and your sign-in.")
+        except Exception:
+            update(error="Folio could not complete this request. Your writing is saved. Try again.")
         finally:
             with self.lock:
                 self.tasks.pop(token or key, None)

@@ -25,6 +25,15 @@ type Discussion = {
   target: string | null;
   base: Block | null;
 };
+type Approval = {
+  id: string;
+  method: string;
+  title: string;
+  detail?: string;
+  params?: unknown;
+  decision?: "approve" | "deny";
+  decidedAt?: number;
+};
 type Run = (RevisionTarget | Discussion) & {
   id: string;
   baseRev: number;
@@ -34,7 +43,15 @@ type Run = (RevisionTarget | Discussion) & {
   modelContext?: ModelContext;
   shortcut?: Shortcut["kind"] | "note" | "source";
   sources?: Pin[];
-  deferred?: { text: string; modelContext: ModelContext; reads?: Read[] };
+  deferred?: {
+    text: string;
+    modelContext: ModelContext;
+    reads?: Read[];
+    webSearches?: WebAction[];
+    toolFailures?: Failure[];
+    commentary?: string;
+    focus?: string[];
+  };
   manual?: boolean;
   commandId?: string;
   parentId?: string;
@@ -67,7 +84,9 @@ type Run = (RevisionTarget | Discussion) & {
   answer?: string;
   files?: { path?: string }[];
   error?: string;
-  activity?: "read" | "web" | "blocked" | "final" | "file" | "commentary";
+  approval?: Approval;
+  approvals?: Approval[];
+  activity?: "read" | "web" | "blocked" | "final" | "file" | "commentary" | "approval";
   commentary?: string;
   webSearches?: WebAction[];
   toolFailures?: Failure[];
@@ -92,7 +111,16 @@ type State = {
   history: Revision[];
   sourceNotes: Record<string, Pin[]>;
 };
-type Response = { outcomes?: Run[]; sources?: Pin[]; rev: number; run?: Run; duplicate?: boolean };
+type Response = {
+  outcomes?: Run[];
+  sources?: Pin[];
+  rev: number;
+  run?: Run;
+  runs?: Run[];
+  duplicate?: boolean;
+  rejected?: boolean;
+  rejection?: string;
+};
 const includeNotes = $<HTMLInputElement>("#include-notes");
 const draftAccess = $<HTMLInputElement>("#document-access"),
   projectAccess = $<HTMLInputElement>("#project-access"),
@@ -149,14 +177,57 @@ let mode: Mode = "discuss",
   pending = false,
   dirty = false,
   failed = false;
-let touched = "",
-  timer = 0,
-  serial = Promise.resolve(),
+const touched = new Set<string>();
+let timer = 0,
+  serial: Promise<unknown> = Promise.resolve(),
   pollTimer = 0;
 let draft: string | undefined;
 const reasons = new Map<string, string>();
 const choices = new Map<string, Set<number>>();
 const collapsedAnswers = new Set<string>();
+const pictureVersions = new Map<string, string | null>();
+function pictureKey(path: string) {
+  return pictureVersions.has(path) ? (pictureVersions.get(path) ?? "missing") : "pending";
+}
+async function refreshPictures() {
+  if (!ed || failed || document.hidden) return;
+  const paths = [
+    ...new Set(
+      ed
+        .get()
+        .filter((b) => b.kind === "p")
+        .map((b) => picture(b.text)?.path)
+        .filter((path): path is string => !!path),
+    ),
+  ];
+  if (!paths.length) {
+    if (pictureVersions.size) {
+      pictureVersions.clear();
+      ed.refresh();
+    }
+    return;
+  }
+  try {
+    const { versions } = await request("/media", { op: "versions", paths });
+    let changed = false;
+    for (const path of paths) {
+      const next = versions?.[path] ?? null;
+      if (!pictureVersions.has(path) || pictureVersions.get(path) !== next) {
+        pictureVersions.set(path, next);
+        changed = true;
+      }
+    }
+    for (const path of [...pictureVersions.keys()]) {
+      if (!paths.includes(path)) {
+        pictureVersions.delete(path);
+        changed = true;
+      }
+    }
+    if (changed) ed.refresh();
+  } catch {
+    /* keep the last preview until the server is reachable */
+  }
+}
 function reasonBox(r: Run) {
   const box = document.createElement("details");
   box.className = "decision-reason";
@@ -169,23 +240,19 @@ function reasonBox(r: Run) {
     reasons.set(r.id, entry.value);
   };
   box.append(el("summary", "Add a reason"), entry);
-  box.ontoggle = () => {
-    if (box.open && r.id === autoId) {
-      stopInsertion();
-      $(".insert-clock")?.remove();
-    }
-  };
   return box;
 }
 let targetMissing = false;
 let commandVersion = 0;
 let detached = false;
 let batch: string[] = [];
-let launchedCommand = "";
 let tasksOpen = false;
 const queued = () => runs.filter((r) => r.status === "queued");
-function current() {
-  return runs.find(active);
+const working = () => runs.find((r) => r.status === "working");
+function commandRun() {
+  const w = working();
+  if (w?.commandId) return w;
+  return [...runs].reverse().find((r) => active(r) && r.commandId);
 }
 function block(id: string) {
   return ed.get().find((b) => b.id === id);
@@ -257,24 +324,42 @@ function staleSupport(r: Run) {
     )
   );
 }
+function runLocks(r: Run) {
+  const ids = new Set<string>();
+  if (!active(r)) return ids;
+  for (const id of r.focus || []) ids.add(id);
+  if (r.target) ids.add(r.target);
+  if (r.mode === "command" && r.commandId && !(r.focus || []).length) ids.add(r.commandId);
+  if (r.commandId && r.target === r.commandId) ids.add(r.commandId);
+  for (const change of r.changes || []) {
+    if (change.base?.id) ids.add(change.base.id);
+    else if (change.operation === "insert") ids.add("__start__");
+  }
+  return ids;
+}
+function lockedBlocks() {
+  const ids = new Set<string>();
+  for (const r of runs) if (active(r)) for (const id of runLocks(r)) ids.add(id);
+  return ids;
+}
 function observeTarget() {
-  const r = current();
-  if (r?.mode === "revise" && !same(block(r.target), r.base)) touched = r.id;
-  if (r && !r.manual && staleSupport(r)) {
-    r.manual = r.staleEvidence = true;
-    stopInsertion();
-    queueMicrotask(() => ed.refresh());
+  for (const r of runs) {
+    if (!active(r)) continue;
+    if (r.mode === "revise" && r.target && !same(block(r.target), r.base)) touched.add(r.id);
+    if (!r.manual && staleSupport(r)) {
+      r.manual = r.staleEvidence = true;
+      queueMicrotask(() => ed.refresh());
+    }
   }
 }
 function changed(action: string) {
   updateCount();
   updateReader();
   if (action === "Accepted") return;
-  const old = touched;
+  const old = [...touched].join(",");
   observeTarget();
-  const r = current();
-  const missing = r?.mode === "revise" && !block(r.target);
-  if (old !== touched || missing !== targetMissing)
+  const missing = runs.some((r) => active(r) && r.mode === "revise" && !block(r.target));
+  if (old !== [...touched].join(",") || missing !== targetMissing)
     queueMicrotask(() => {
       ed.refresh();
       conversation();
@@ -298,9 +383,9 @@ function change(command: { op: string; [key: string]: unknown }, snapshot = ed.g
   dirty = false;
   pending = true;
   saved();
-  const touch = touched;
+  const touch = [...touched];
   const job = serial
-    .then(async () => {
+    .then(async (): Promise<Response | undefined> => {
       if (failed) return;
       const input = { doc: snapshot, rev, touched: touch };
       let response: Response;
@@ -311,16 +396,24 @@ function change(command: { op: string; [key: string]: unknown }, snapshot = ed.g
         // the version-checked save, never a turn or an optimistic acceptance.
         if (
           !(error instanceof Rejected) ||
-          !(command.shortcut || ["run-task", "dismiss", "attach", "feedback"].includes(command.op))
+          !(command.shortcut ||
+            ["start", "run-task", "dismiss", "attach", "feedback", "accept"].includes(command.op))
         )
           throw error;
         response = await request("/change", { ...input, op: "save" });
         batch = [];
-        alertUser(
-          (command.op === "attach" ? "Excerpt not attached. " : "Task not started. ") +
-            error.message +
-            " Your writing was saved.",
-        );
+        response = { ...response, rejected: true, rejection: error.message };
+        if (command.op === "accept") {
+          alertUser("Edit not accepted. " + error.message + " Your writing was saved.");
+        } else if (command.op === "start" && command.mode !== "command") {
+          alertUser("Request not started. " + error.message + " Your writing was saved.");
+        } else {
+          alertUser(
+            (command.op === "attach" ? "Excerpt not attached. " : "Task not started. ") +
+              error.message +
+              " Your writing was saved.",
+          );
+        }
       }
       if (response.duplicate && command.op === "accept")
         throw Error("Request was already decided. Reload to review the saved version.");
@@ -332,29 +425,45 @@ function change(command: { op: string; [key: string]: unknown }, snapshot = ed.g
         if (index >= 0) runs[index] = updated;
       }
       if (response.outcomes?.length) render();
-      const r = response.run;
-      if (command.op === "accept" && r?.status !== "accepted" && r?.status !== "adjusted")
-        throw Error("Acceptance could not be confirmed. Reload to compare the saved text.");
-      if (r) {
-        if (r.manual && r.id === autoId) {
-          stopInsertion();
-          queueMicrotask(() => ed.refresh());
+      let runsChanged = Boolean(response.outcomes?.length);
+      for (const updated of response.runs || []) {
+        const index = runs.findIndex((v) => v.id === updated.id);
+        if (index < 0) {
+          runs.push(updated);
+          runsChanged = true;
+        } else {
+          const existing = runs[index];
+          if (
+            existing.status !== updated.status ||
+            JSON.stringify(existing.focus) !== JSON.stringify(updated.focus) ||
+            JSON.stringify(existing.approval) !== JSON.stringify(updated.approval) ||
+            existing.staleEvidence !== updated.staleEvidence ||
+            existing.manual !== updated.manual
+          )
+            runsChanged = true;
+          runs[index] = updated;
         }
-        if (r.mode === "command" && command.op === "start" && r.shortcut === "now" && !r.manual)
-          launchedCommand = r.id;
+      }
+      if (runsChanged) render();
+      const r = response.run;
+      if (r) {
         const index = runs.findIndex((v) => v.id === r.id);
         const previous = runs[index]?.status;
         if (index < 0) runs.push(r);
         else runs[index] = r;
-        if (command.op !== "save" || previous !== r.status) {
+        if (!response.rejected && (command.op !== "save" || previous !== r.status)) {
           showResult(r);
         }
         if (r.status === "working") poll();
       }
+      if (command.op === "accept" && r && r.status !== "accepted" && r.status !== "adjusted")
+        response = { ...response, rejected: true };
+      return response;
     })
     .catch((err) => {
       failed = true;
       alertUser(String(err.message) + " Local edits may be unsaved. Copy them before reloading.");
+      return undefined;
     })
     .finally(() => {
       if (serial === job) pending = false;
@@ -376,16 +485,11 @@ document.addEventListener("visibilitychange", () => {
 // A save can deliver the first completed proposal just as polling can.
 function showResult(r: Run) {
   observeTarget();
-  if (r.id === launchedCommand && r.status !== "working") {
-    launchedCommand = "";
-    if (r.status === "ready" && r.insertId && r.target === r.commandId && !r.manual && !conflict(r))
-      armInsertion(r.id);
-  }
   render();
   if (!busy) advanceBatch(r);
 }
 function advanceBatch(r: Run) {
-  if (active(r) || current() || failed || busy) return;
+  if (active(r) || working() || failed || busy) return;
   if (r.status === "cancelled" || r.status === "failed") {
     batch = [];
     return;
@@ -414,6 +518,8 @@ function latestAction(r: Run) {
       break;
     case "blocked":
       return "Codex is still working…";
+    case "approval":
+      return "Waiting for your approval…";
   }
   return r.adapter + " is working…";
 }
@@ -447,11 +553,60 @@ function updateProgress(status: HTMLElement, r: Run) {
   if (failure) issue.textContent = describeFailure(failure);
 }
 
+function approvalBox(r: Run) {
+  const approval = r.approval;
+  if (!approval) return null;
+  const box = el("div", "", "approval-request");
+  box.append(el("strong", approval.title || "Agent approval request"));
+  if (approval.detail) box.append(el("p", String(approval.detail)));
+  if (approval.params !== undefined) {
+    const extra = document.createElement("details");
+    extra.append(
+      el("summary", "Request details"),
+      el("pre", JSON.stringify(approval.params, null, 2), "approval-detail"),
+    );
+    box.append(extra);
+  }
+  if (approval.decision) {
+    box.append(
+      el(
+        "p",
+        (approval.decision === "approve" ? "Approved" : "Denied") + ". Waiting for the agent…",
+        "meta",
+      ),
+    );
+  } else {
+    const actions = el("div", "", "actions");
+    actions.append(
+      button("Approve", () => void respondApproval(r, "approve"), true),
+      button("Deny", () => void respondApproval(r, "deny")),
+    );
+    box.append(actions);
+  }
+  return box;
+}
+async function respondApproval(r: Run, decision: "approve" | "deny") {
+  const approval = r.approval;
+  if (!approval || approval.decision) return;
+  try {
+    const response = await request("/approval", {
+      runId: r.id,
+      approvalId: approval.id,
+      decision,
+    });
+    const index = runs.findIndex((item) => item.id === r.id);
+    if (index >= 0 && response.run) runs[index] = response.run;
+    render();
+  } catch (error) {
+    alertUser((error as Error).message);
+  }
+}
+
 function poll() {
   clearTimeout(pollTimer);
   pollTimer = window.setTimeout(async () => {
-    const r = current();
-    if (!r || r.status !== "working" || failed) return;
+    const r = working();
+    if (!r || failed) return;
     if (ed.view.composing || busy) {
       poll();
       return;
@@ -460,7 +615,7 @@ function poll() {
       const data: Pick<State, "runs"> = await request("/state", undefined, r.id);
       saved();
       const next = data.runs.find((a) => a.id === r.id);
-      if (current() !== r || busy || ed.view.composing) {
+      if (working() !== r || busy || ed.view.composing) {
         poll();
         return;
       }
@@ -471,8 +626,10 @@ function poll() {
       }
       if (next) {
         const focusChanged = JSON.stringify(r.focus) !== JSON.stringify(next.focus);
+        const approvalChanged = JSON.stringify(r.approval) !== JSON.stringify(next.approval);
         Object.assign(r, next);
-        if (focusChanged) ed.refresh();
+        if (approvalChanged) render();
+        else if (focusChanged) ed.refresh();
         const status = $(".run-progress");
         if (status) updateProgress(status, next);
       }
@@ -519,21 +676,25 @@ function setDetached(value: boolean) {
 }
 function compose() {
   const b = selected(),
-    r = current();
-  $("#assistant").classList.toggle("has-work", !!r && !r.commandId);
-  $("#locate-command").hidden = !r?.commandId;
-  $("#revise").hidden = !!r?.commandId;
-  if (r?.commandId)
-    $("#locate-command span").textContent = r.status === "working" ? "Working…" : "Review";
+    w = working(),
+    command = commandRun();
+  $("#assistant").classList.toggle(
+    "has-work",
+    runs.some((r) => active(r) && !r.commandId),
+  );
+  $("#locate-command").hidden = !command;
+  $("#revise").hidden = !!(w?.commandId);
+  if (command)
+    $("#locate-command span").textContent = command.status === "working" ? "Working…" : "Review";
   const count = queued().length;
   $("#task-count").textContent = count ? String(count) : "";
   $("#todos").hidden = !count;
   const ok = !!b && b.kind !== "note";
-  prompt.disabled = busy || failed;
+  prompt.disabled = busy || failed || !!w;
   const revise = mode === "revise";
   const empty = !b?.text;
-  $("#compose").hidden = historyOpen || !!r;
-  $<HTMLButtonElement>("#revise").disabled = !ok || !!r || busy;
+  $("#compose").hidden = historyOpen || !!w;
+  $<HTMLButtonElement>("#revise").disabled = !ok || !!w || busy;
   $("#revise span").textContent = empty ? "Draft" : "Revise";
   $("#discuss").setAttribute("aria-pressed", String(mode === "discuss"));
   $("#whole-draft").setAttribute("aria-pressed", String(mode === "document"));
@@ -577,7 +738,7 @@ function compose() {
           ? "Ask about this paragraph…"
           : "Ask a question…";
   $<HTMLButtonElement>("#send").disabled =
-    (revise && !passage) || busy || !prompt.value.trim() || failed;
+    (revise && !passage) || busy || !!w || !prompt.value.trim() || failed;
 }
 function setMode(m: Mode) {
   mode = m;
@@ -587,16 +748,22 @@ function setMode(m: Mode) {
 }
 async function start() {
   const b = attachment(selected());
-  if ((!b && mode === "revise") || busy || current() || failed || !prompt.value.trim()) return;
+  if ((!b && mode === "revise") || busy || working() || failed || !prompt.value.trim()) return;
   const instruction = prompt.value.trim();
   alertUser();
   busy = true;
   compose();
-  touched = "";
+  touched.clear();
   draft = undefined;
-  await change({ op: "start", target: b?.id ?? null, mode, prompt: instruction, ...access() });
+  const response = await change({
+    op: "start",
+    target: b?.id ?? null,
+    mode,
+    prompt: instruction,
+    ...access(),
+  });
   busy = false;
-  if (!failed) {
+  if (!failed && !response?.rejected) {
     prompt.value = "";
     $("#excerpt").hidden = true;
     if (narrow()) openPanel(false);
@@ -604,79 +771,70 @@ async function start() {
   compose();
 }
 function conflict(r: Run) {
-  return r.status === "conflict" || r.overlap || r.id === touched;
+  return r.status === "conflict" || r.overlap || touched.has(r.id);
 }
-// Only the tab that issued this insertion may count down. A restored proposal
-// always waits for manual review. Count visible time, never background time.
-let autoId = "",
-  autoTimer = 0;
-function stopInsertion() {
-  clearInterval(autoTimer);
-  autoId = "";
-}
-function armInsertion(id: string) {
-  stopInsertion();
-  autoId = id;
-  let remaining = 10000;
-  autoTimer = window.setInterval(() => {
-    const r = current();
-    if (!r || r.id !== id || !r.insertId || conflict(r) || failed || draft !== undefined)
-      return stopInsertion();
-    const clock = $(".insert-clock span");
-    if (!clock || r.status !== "ready") return;
-    const rect = clock.getBoundingClientRect();
-    const visible =
-      !document.hidden &&
-      document.hasFocus() &&
-      !busy &&
-      !ed.view.composing &&
-      !document.querySelector("dialog[open]") &&
-      rect.top > $("#tools").getBoundingClientRect().bottom &&
-      rect.bottom < window.innerHeight &&
-      document.elementFromPoint(rect.left + 2, rect.top + 2) === clock;
-    if (visible) remaining -= 250;
-    clock.textContent = (visible ? "Insert in " : "Paused · ") + Math.ceil(remaining / 1000) + "s";
-    if (remaining <= 0) void decide(r, "accept", r.proposal, true);
-  }, 250);
-}
-async function decide(r: Run, op: string, text?: string, automatic = false, selected?: number[]) {
-  if (busy || failed || ed.view.composing || current()?.id !== r.id) return;
+async function decide(r: Run, op: string, text?: string, selected?: number[]) {
+  const live = runs.find((item) => item.id === r.id);
+  if (busy || failed || ed.view.composing || !live || !active(live)) return;
   const snapshot = ed.get();
+  let chosen: Edit[] | undefined;
   if (op === "accept" && r.mode === "document" && r.changes) {
-    if (r.status !== "ready" || !selected?.length || automatic) return;
+    if (r.status !== "ready" || !selected?.length) return;
     if (r.changes.some((c) => c.base && !same(block(c.base.id), c.base)))
       return alertUser("A target changed. Review the current draft.");
-    const chosen = r.changes.filter((_, i) => selected.includes(i));
+    chosen = r.changes.filter((_, i) => selected.includes(i));
     if (
       chosen.filter((c) => c.operation === "delete").length === snapshot.length &&
       !chosen.some((c) => c.operation === "insert")
     )
       return alertUser("Keep at least one block.");
     busy = true;
-    ed.applyEdits(chosen);
   } else if (op === "accept") {
-    if (r.mode !== "revise" || (automatic && (r.manual || staleSupport(r)))) return;
+    if (r.mode !== "revise") return;
     if (conflict(r) || !same(block(r.target), r.base)) return;
-    if (!text?.trim() || /[\r\n]/.test(text) || text === r.base.text) {
+    if (!text?.trim() || /[\r\n]/.test(text) || (!r.insertId && text === r.base.text)) {
       alertUser("Use a single paragraph with new wording.");
       return;
     }
-    // Queue subsequent typing after the acceptance snapshot.
     busy = true;
-    if (r.insertId) ed.insertAfter(r.target, r.insertId, text);
-    else ed.replace(r.target, text);
-    if (!automatic) ed.view.focus();
   } else busy = true;
   if (op === "cancel") batch = [];
   alertUser();
-  if (r.insertId) stopInsertion();
-  await change({ op, id: r.id, text, automatic, selected, reason: reasons.get(r.id) }, snapshot);
-  if (op !== "cancel") {
+  const response = await change(
+    { op, id: r.id, text, selected, reason: reasons.get(r.id) },
+    snapshot,
+  );
+  const accepted =
+    response &&
+    !response.rejected &&
+    response.run &&
+    (response.run.status === "accepted" || response.run.status === "adjusted");
+  if (op === "accept" && accepted) {
+    try {
+      if (r.mode === "document" && r.changes && chosen) {
+        ed.applyEdits(chosen);
+      } else if (r.mode === "revise" && text) {
+        if (r.insertId) ed.insertAfter(r.target, r.insertId, text);
+        else ed.replace(r.target, text);
+        ed.view.focus();
+      }
+    } catch {
+      failed = true;
+      alertUser("The edit was saved, but the editor could not show it. Reload to continue.");
+    }
+  } else if (op === "accept" && !accepted && !failed && response && !response.rejection) {
+    alertUser(
+      response.run?.status === "conflict"
+        ? "The target changed. Review the current draft."
+        : "The edit was not accepted. Review the request.",
+    );
+  }
+  if (op !== "cancel" && !(op === "accept" && !accepted)) {
     reasons.delete(r.id);
     choices.delete(r.id);
   }
   busy = false;
-  draft = undefined;
+  if (op !== "accept" || accepted) draft = undefined;
   render();
   const decided = runs.find((run) => run.id === r.id);
   if (decided) advanceBatch(decided);
@@ -688,15 +846,13 @@ function transcript(r: Run, container: HTMLElement) {
     if (turn.proposal) row.append(el("blockquote", turn.proposal));
     row.append(
       button("View discussion context", () =>
-        inspectContext(turn.modelContext, "revise", r.adapter, r.baseRev),
+        inspectContext(turn.modelContext, "discussion", r.adapter, r.baseRev),
       ),
     );
     container.append(row);
   }
 }
 function discussEdit(r: Run, area: HTMLElement) {
-  stopInsertion();
-  area.querySelector(".insert-clock")?.remove();
   if (area.querySelector(".proposal-question")) return;
   const box = el("div", "", "follow-up proposal-question");
   const input = document.createElement("textarea");
@@ -704,7 +860,9 @@ function discussEdit(r: Run, area: HTMLElement) {
   input.setAttribute("aria-label", "Discuss suggestion");
   input.maxLength = 12000;
   const send = async () => {
-    if (!input.value.trim() || busy || failed || current()?.id !== r.id) return;
+    const live = runs.find((item) => item.id === r.id);
+    if (!input.value.trim() || busy || failed || !live || !active(live)) return;
+    if (working()) return alertUser("Wait for the active turn to finish.");
     busy = true;
     await change({ op: "feedback", id: r.id, prompt: input.value.trim() });
     busy = false;
@@ -791,22 +949,10 @@ function compare(r: Run & RevisionTarget, b: Block) {
       const ref = picture(proposed);
       if (ref) area.append(previewPicture(ref));
       if (!r.insertId) area.append(diff);
-      if (r.insertId && autoId === r.id) {
-        const clock = el("div", "", "insert-clock");
-        clock.append(
-          el("span", "Insert in 10s"),
-          button("Review manually", () => {
-            stopInsertion();
-            clock.remove();
-          }),
-        );
-        area.append(clock);
-      }
       actions.append(
         button("Discuss", () => discussEdit(r, area)),
         button("Accept", () => decide(r, "accept", r.proposal), true),
         button("Edit", () => {
-          stopInsertion();
           draft = r.proposal;
           ed.refresh();
           $<HTMLTextAreaElement>(".review textarea")?.focus();
@@ -854,7 +1000,7 @@ function followUp(r: Run) {
   input.setAttribute("aria-label", "Follow-up");
   const send = () => {
     const instruction = input.value.trim();
-    if (!instruction || busy || failed || current()) return;
+    if (!instruction || busy || failed || working()) return;
     void submitShortcut({ kind: "now", commandId: r.commandId!, instruction }, r.id);
   };
   input.onkeydown = (e) => {
@@ -876,7 +1022,7 @@ function followUp(r: Run) {
 function retryCommand(id: string, actions: HTMLElement) {
   actions.append(
     button("Retry @now", () => {
-      if (busy || failed || current() || ed.view.composing) return;
+      if (busy || failed || working() || ed.view.composing) return;
       const command = parseShortcut(block(id)?.text || "", id);
       if (command?.kind !== "now" || !command.instruction)
         return alertUser("Enter an @now instruction to retry.");
@@ -956,7 +1102,7 @@ function inlineNote(id: string, task: Run | undefined, targetExists: boolean, ac
         answer.append(el("summary", "Answer"), reply);
         area.append(answer);
       } else area.append(reply);
-      if (task.answer && !current())
+      if (task.answer && !working())
         actions.append(
           button("Reply", () => {
             area.querySelector("details.answer-thread")?.setAttribute("open", "");
@@ -968,12 +1114,13 @@ function inlineNote(id: string, task: Run | undefined, targetExists: boolean, ac
     if (
       task.shortcut === "now" &&
       !task.parentId &&
-      !current() &&
+      !working() &&
       ["failed", "interrupted", "cancelled"].includes(task.status)
     )
       retryCommand(id, actions);
     if (task.status === "queued") actions.append(taskActions(task, true));
     if (task.status === "working") {
+      if (task.approval) area.append(approvalBox(task)!);
       area.append(progress(task));
       actions.append(button("Stop", () => decide(task, "cancel")));
     } else if (active(task) && task.mode === "revise") {
@@ -986,12 +1133,12 @@ function inlineNote(id: string, task: Run | undefined, targetExists: boolean, ac
     }
     actions.append(savedContext(task));
   }
-  if (!sources && (!task || task.shortcut === "note") && !current()) {
+  if (!sources && (!task || task.shortcut === "note") && !working()) {
     const propose = button("Propose edit", () => {
       const instruction = block(id)?.text.trim();
       if (!instruction) return alertUser("Write an editorial note first.");
       if (instruction.length > 12000) return alertUser("Shorten the note to 12,000 characters.");
-      if (!busy && !current() && !failed)
+      if (!busy && !working() && !failed)
         void submitShortcut({ kind: "note", commandId: id, instruction });
     });
     propose.title = "Send this note and relevant manuscript passages for a suggestion";
@@ -1024,40 +1171,45 @@ function previewPicture(ref: { path: string; alt: string }) {
   return figure;
 }
 function decorations(doc: Node) {
-  const r = current(),
-    out: Decoration[] = [];
-  if (r && r.mode !== "revise") {
-    const marked = new Set(r.focus ?? []);
-    const proposed = new Set(r.changes?.map((c) => c.base?.id) || []);
-    let preceding: string | undefined, near: string | undefined;
+  const out: Decoration[] = [];
+  const activeList = runs.filter(active);
+  const w = working();
+  const proposed = new Set<string>();
+  for (const run of activeList) {
+    if (run.mode === "revise" || run.status === "working") continue;
+    for (const change of run.changes || []) if (change.base?.id) proposed.add(change.base.id);
+  }
+  let marked = new Set<string>();
+  let near: string | undefined;
+  if (w && w.mode !== "revise") {
+    marked = new Set(w.focus ?? []);
+    let preceding: string | undefined;
     doc.forEach((n) => {
-      if (n.attrs.id === r.commandId) near = preceding;
+      if (n.attrs.id === w.commandId) near = preceding;
       if (n.attrs.kind !== "note" && n.textContent.trim()) preceding = n.attrs.id;
     });
-    doc.forEach((n, pos) => {
-      const id = n.attrs.id;
-      const label =
-        r.status === "working"
-          ? marked.has(id)
-            ? "Codex drafting"
-            : !marked.size && id === near
-              ? "Near active command"
-              : ""
-          : proposed.has(id)
-            ? "Proposed change"
-            : "";
-      if (label)
-        out.push(
-          Decoration.node(pos, pos + n.nodeSize, {
-            class: "target working scope-marker",
-            "data-working": label,
-          }),
-        );
-    });
   }
+  doc.forEach((n, pos) => {
+    const id = n.attrs.id;
+    let label = "";
+    if (w && w.mode !== "revise" && w.status === "working") {
+      label = marked.has(id)
+        ? "Codex drafting"
+        : !marked.size && id === near
+          ? "Near active command"
+          : "";
+    }
+    if (!label && proposed.has(id)) label = "Proposed change";
+    if (label)
+      out.push(
+        Decoration.node(pos, pos + n.nodeSize, {
+          class: "target working scope-marker",
+          "data-working": label,
+        }),
+      );
+  });
   const commands = new Map(runs.filter((x) => x.commandId).map((x) => [x.commandId, x]));
-  const targetExists =
-    r?.mode === "revise" && doc.content.content.some((node) => node.attrs.id === r.target);
+  const activeKey = activeList.map((run) => `${run.id}:${run.status}`).join(",");
   doc.forEach((node, pos) => {
     if (node.attrs.kind === "p" && node.textContent.startsWith("![")) {
       const ref = picture(node.textContent);
@@ -1065,7 +1217,7 @@ function decorations(doc: Node) {
         out.push(
           Decoration.node(pos, pos + node.nodeSize, { class: "image-reference" }),
           Decoration.widget(pos + node.nodeSize, () => previewPicture(ref), {
-            key: "image-" + node.attrs.id + node.textContent,
+            key: ["image", node.attrs.id, node.textContent, pictureKey(ref.path)].join(":"),
             side: -1,
           }),
         );
@@ -1104,6 +1256,9 @@ function decorations(doc: Node) {
         }),
       );
     }
+    const targetExists =
+      task?.mode === "revise" &&
+      doc.content.content.some((node) => node.attrs.id === task.target);
     out.push(
       Decoration.widget(pos + node.nodeSize, () => inlineNote(id, task, !!targetExists, action), {
         key: [
@@ -1114,7 +1269,10 @@ function decorations(doc: Node) {
           task?.id,
           task?.status,
           task?.undone,
-          r?.id,
+          task?.target,
+          task?.approval?.id,
+          task?.approval?.decision,
+          activeKey,
           targetExists,
           batch.includes(task?.id || ""),
         ].join(":"),
@@ -1124,40 +1282,43 @@ function decorations(doc: Node) {
       }),
     );
   });
-  if (r?.mode !== "revise" || (busy && r.status !== "working")) return out;
-  doc.forEach((n, pos) => {
-    if (n.attrs.id !== r.target) return;
-    const working = r.status === "working";
-    const changed = conflict(r) || n.textContent !== r.base.text || n.attrs.kind !== r.base.kind;
-    const end = pos + n.nodeSize;
-    if (!changed)
-      out.push(
-        Decoration.node(pos, end, {
-          class: "target" + (working ? " working" : ""),
-          "data-working": r.adapter + " drafting…",
-        }),
-      );
-    if (!working)
-      out.push(
-        Decoration.widget(
-          end,
-          () => compare(r, { kind: n.attrs.kind, id: r.target, text: n.textContent }),
-          {
-            key: [
-              r.id,
-              n.attrs.kind,
-              changed,
-              changed ? n.textContent : "",
-              r.staleEvidence,
-              draft !== undefined,
-            ].join(":"),
-            side: -1,
-            stopEvent: () => true,
-            ignoreSelection: true,
-          },
-        ),
-      );
-  });
+  for (const r of activeList) {
+    if (r.mode !== "revise") continue;
+    if (busy && r.status !== "working") continue;
+    doc.forEach((n, pos) => {
+      if (n.attrs.id !== r.target) return;
+      const isWorking = r.status === "working";
+      const changed = conflict(r) || n.textContent !== r.base.text || n.attrs.kind !== r.base.kind;
+      const end = pos + n.nodeSize;
+      if (!changed)
+        out.push(
+          Decoration.node(pos, end, {
+            class: "target" + (isWorking ? " working" : ""),
+            "data-working": r.adapter + " drafting…",
+          }),
+        );
+      if (!isWorking)
+        out.push(
+          Decoration.widget(
+            end,
+            () => compare(r, { kind: n.attrs.kind, id: r.target, text: n.textContent }),
+            {
+              key: [
+                r.id,
+                n.attrs.kind,
+                changed,
+                changed ? n.textContent : "",
+                r.staleEvidence,
+                draft !== undefined,
+              ].join(":"),
+              side: -1,
+              stopEvent: () => true,
+              ignoreSelection: true,
+            },
+          ),
+        );
+    });
+  }
   return out;
 }
 function jump(r: Run & RevisionTarget) {
@@ -1183,8 +1344,8 @@ function savedContext(r: Run) {
       r.lookups,
       saved.reads ?? (saved.status === "queued" ? saved.deferred?.reads : []),
       saved.evidence,
-      saved.toolFailures,
-      saved.webSearches,
+      saved.toolFailures ?? (saved.status === "queued" ? saved.deferred?.toolFailures : []),
+      saved.webSearches ?? (saved.status === "queued" ? saved.deferred?.webSearches : []),
     );
   });
   link.className = "context-link";
@@ -1200,7 +1361,7 @@ function shortcutBlocked(command: Shortcut) {
 }
 function shortcutHint(command: Shortcut) {
   const operation =
-    command.kind === "todo" ? "Save for later" : current() || busy ? "Run next" : "Run now";
+    command.kind === "todo" ? "Save for later" : working() || busy ? "Run next" : "Run now";
   return "Enter · " + operation + " · Auto-select passages   /   Shift+Enter · Keep text";
 }
 async function submitShortcut(
@@ -1208,12 +1369,12 @@ async function submitShortcut(
   parentId?: string,
 ) {
   const { kind, commandId, instruction } = command;
-  const queue = kind === "todo" || !!current() || busy;
+  const queue = kind === "todo" || !!working() || busy;
   if (kind === "source" && queue) return alertUser("Finish the open request or use @todo.");
   if (!queue) {
     busy = true;
     draft = undefined;
-    touched = "";
+    touched.clear();
   }
   alertUser();
 
@@ -1229,16 +1390,16 @@ async function submitShortcut(
   });
   if (!queue) busy = false;
   ed.refresh();
-  if (queue && kind === "now" && !current() && !busy && !failed) {
+  if (queue && kind === "now" && !working() && !busy && !failed) {
     const next = queued().find((task) => task.shortcut === "now");
     if (next) void runTask(next.id);
   }
 }
 async function runTask(id: string) {
-  if (current() || busy || failed) return;
+  if (working() || busy || failed) return;
   busy = true;
   compose();
-  touched = "";
+  touched.clear();
   draft = undefined;
   await change({ op: "run-task", id });
   busy = false;
@@ -1247,7 +1408,7 @@ async function runTask(id: string) {
 }
 function taskActions(r: Run, inline = false) {
   const actions = el("div", "", "task-row");
-  if (!current()) actions.append(button("Run", () => runTask(r.id)));
+  if (!working()) actions.append(button("Run", () => runTask(r.id)));
   else if (r.shortcut === "now" || batch.includes(r.id))
     actions.append(el("small", "Waiting to run"));
   else
@@ -1289,7 +1450,7 @@ function taskList() {
           tasksOpen = false;
           taskList();
           batch = waiting.map((r) => r.id);
-          if (!current()) void runTask(batch[0]);
+          if (!working()) void runTask(batch[0]);
           else render();
         },
         true,
@@ -1333,7 +1494,7 @@ function documentReview(r: Run, row: HTMLElement, actions: HTMLElement) {
   choices.set(r.id, selected);
   const accept = button(
     "Apply selected",
-    () => decide(r, "accept", undefined, false, [...selected]),
+    () => decide(r, "accept", undefined, [...selected]),
     true,
   ) as HTMLButtonElement;
   accept.disabled = !selected.size;
@@ -1383,8 +1544,9 @@ function documentReview(r: Run, row: HTMLElement, actions: HTMLElement) {
   actions.append(button("Reject all", () => decide(r, "reject")));
 }
 function conversation() {
-  const open = current();
-  targetMissing = open?.mode === "revise" && !block(open.target);
+  targetMissing = runs.some(
+    (r) => active(r) && r.mode === "revise" && !block(r.target),
+  );
   taskList();
   log.replaceChildren();
 
@@ -1426,6 +1588,7 @@ function conversation() {
         if (r.mode === "revise" && block(r.target))
           actions.append(button("Jump to target", () => jump(r)));
         actions.append(button("Stop", () => decide(r, "cancel")));
+        if (r.approval) row.append(approvalBox(r)!);
         row.append(progress(r));
       } else if (r.mode === "document") {
         documentReview(r, row, actions);
@@ -1440,7 +1603,7 @@ function conversation() {
       }
     } else if (
       ["failed", "cancelled", "interrupted"].includes(r.status) &&
-      !current() &&
+      !working() &&
       !r.insertId &&
       (!r.target || block(r.target))
     ) {
@@ -1533,6 +1696,9 @@ async function historyView() {
             undefined,
             [],
             r.deferred!.reads,
+            [],
+            r.deferred!.toolFailures ?? [],
+            r.deferred!.webSearches ?? [],
           ),
         ),
       );
@@ -1574,6 +1740,7 @@ async function comment(refs: Attachment, prefix: string) {
   if (failed || ed.view.composing || busy) return alertUser("Finish the current action first.");
   const commandId = crypto.randomUUID();
   const anchor = ed.current().id;
+  if (!block(anchor)) return alertUser("Place the cursor in a manuscript block.");
   alertUser();
   ed.insertAfter(anchor, commandId, prefix, "note");
   await change({ op: "attach", commandId, ...refs });
@@ -1627,7 +1794,7 @@ async function boot() {
     request,
     () => ed.get(),
     async () => {
-      if (busy || ed.view.composing || current()?.status === "working")
+      if (busy || ed.view.composing || working())
         throw Error("Finish the current action before switching.");
       if (
         draft !== undefined ||
@@ -1652,11 +1819,14 @@ async function boot() {
     shortcut: submitShortcut,
     shortcutHint,
     shortcutBlocked,
+    locked: lockedBlocks,
+    lockedBlocked: () =>
+      alertUser("This paragraph is locked until its proposal is accepted or rejected."),
     select: compose,
     decorations,
     flush,
     revise: () => {
-      if (!current()) setMode("revise");
+      if (!working()) setMode("revise");
     },
   });
   side = workspace({
@@ -1668,7 +1838,7 @@ async function boot() {
   updateReader();
   $("#locate-command").onclick = () => {
     if (side.overlay()) side.close();
-    const r = current();
+    const r = commandRun();
     if (!r?.commandId) return;
     tasksOpen = false;
     taskList();
@@ -1752,7 +1922,13 @@ async function boot() {
     !narrow() && !runs.at(-1)?.commandId && (state.doc.some((b) => !!b.text) || !!runs.length),
   );
   conversation();
-  if (current()?.status === "working") poll();
+  if (working()) poll();
+  window.setInterval(() => void refreshPictures(), 2000);
+  window.addEventListener("focus", () => void refreshPictures());
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) void refreshPictures();
+  });
+  void refreshPictures();
   if (commandVersion !== 4)
     alertUser("This server needs a restart for commands. Save your writing and restart Folio.");
 }

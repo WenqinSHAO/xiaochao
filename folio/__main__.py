@@ -77,7 +77,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         s = self.server
-        if (self.path not in ("/change", "/preview", "/library", "/projects", "/media") or self.headers.get("Host") != s.host
+        if (self.path not in ("/change", "/preview", "/library", "/projects", "/media", "/approval") or self.headers.get("Host") != s.host
                 or self.headers.get("Origin") != "http://" + s.host or not self.authenticated()
                 or self.headers.get_content_type() != "application/json"):
             return self.reply({"error": "Session expired. Open a new login link."}, 403)
@@ -108,6 +108,8 @@ class Handler(BaseHTTPRequestHandler):
             return projects.info()
         if self.path == "/media":
             return media.handle(store.root, data)
+        if self.path == "/approval":
+            return store.decide_approval(data)
         if self.path == "/library":
             return store.artefacts(data)
         if self.path == "/preview":

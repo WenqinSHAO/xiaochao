@@ -15,9 +15,9 @@ Run `npm ci` on a fresh checkout, then `npm run demo` for the delayed test adapt
 
 ## Invariants for the next change
 
-- Use one browser tab and one running turn or pending review. The browser schedules batches and waiting `@now` requests. SQLite preserves queued snapshots across restarts. Stop or failure leaves unstarted work queued. Proposal follow-ups have separate cancellation tokens.
-- Inline edits affect one block. Document can propose coordinated changes. Notes and tasks require explicit sharing. Highlights grant no edit authority. Only an eligible immediate `@now` insertion directly under its command gets a visible countdown. Source-linked suggestions always need review.
-- Keep ordinary RPC replies in the conversation. Requested output files use create-only `write_artefact`. The active project defaults to ignored `local/`. New projects live under `Folio Projects/`. Pins and comments can change files on disk, so use disposable folders for tests.
+- Use one browser tab. Run one Codex turn at a time; pending proposals can coexist when their marked/proposed blocks are disjoint and are released on accept/reject/cancel/fail. New requests overlapping a locked block are rejected; document-wide requests require no locks. Locked blocks are read-only in the editor and server saves touching them are rejected. The browser schedules batches and waiting `@now` requests. SQLite preserves queued snapshots across restarts. Stop or failure leaves unstarted work queued. Proposal follow-ups have separate cancellation tokens.
+- Inline edits affect one block. Document can propose coordinated changes. Notes and tasks require explicit sharing. Highlights grant no edit authority. All proposals, including immediate `@now` insertions directly under their command, require manual acceptance. Source-linked suggestions always need review.
+- Keep ordinary RPC replies in the conversation. Requested output files use create-only `write_artefact` inside the project folder. Agent approval requests pause the turn and proxy to the writer; the built-in Codex shell tool is disabled. The active project defaults to ignored `local/`. New projects live under `Folio Projects/`. Pins and comments can change files on disk, so use disposable folders for tests.
 - Flush pending input before decisions. The browser sends the pre-acceptance snapshot and decision together, then queues subsequent typing. A failed save stops further saves and warns the writer.
 - The History panel fetches grouped changes from `/timeline` when opened. Authenticated `/history` returns the full revision log. New SQLite revisions and requests use zlib-compressed BLOBs. Legacy JSON remains readable. Older builds expect JSON, so keep a pre-upgrade backup if rollback matters. Compression leaves existing records in place and full snapshots still accumulate.
 
@@ -29,7 +29,7 @@ See the [architecture review](ARCHITECTURE_REVIEW.md) for the navigation experim
 
 - [Decision tests](tests/test_edits.py) cover checked targets, scope reporting, partial selection, cancellation, legacy snapshots, compression and image boundaries.
 - [Workspace checks](tests/workspace.mjs) cover projects, linked sources, discussion, consecutive to-dos, partial outline approval, undo and redo, picture preview and both exports.
-- [Editor checks](tests/browser.mjs) cover concurrent typing, queue order, batches, conflicts, interruption, countdown, retries and reopening. The browser checks include narrow layouts and simulated Chinese composition. Physical IME, touch, Safari and Firefox remain unverified.
+- [Editor checks](tests/browser.mjs) cover concurrent typing, queue order, batches, conflicts, interruption, manual-only review, retries and reopening. The browser checks include narrow layouts and simulated Chinese composition. Physical IME, touch, Safari and Firefox remain unverified.
 
 **Earlier live checks.** These used disposable data and were separate from the 17 December test run.
 

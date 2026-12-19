@@ -126,3 +126,9 @@ class WritingTests(TestCase):
                          '<use href="https://example.com"/>']:
             with self.assertRaises(project.LibraryError):
                 self.store.write_output(key, "plot.svg", svg.replace("</svg>", fragment + "</svg>"))
+        first = media.handle(self.root, {"op": "versions", "paths": [path, "missing.png"]})["versions"]
+        self.assertIsNotNone(first[path])
+        self.assertIsNone(first["missing.png"])
+        (self.root / path).write_text(svg.replace("M1 1L4 2", "M1 1L4 3"))
+        second = media.handle(self.root, {"op": "versions", "paths": [path]})["versions"]
+        self.assertNotEqual(first[path], second[path])

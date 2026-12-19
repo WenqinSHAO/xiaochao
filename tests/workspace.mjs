@@ -356,11 +356,11 @@ try {
   await page.keyboard.press("Enter");
   await page.keyboard.insertText("@now Add a translation.");
   await page.keyboard.press("Enter");
-  await find(".insert-clock").waitFor();
+  await find(".review").waitFor();
+  assert.equal(await find(".insert-clock").count(), 0);
   await find(".ProseMirror > p").first().click();
   await page.keyboard.press("End");
   await page.keyboard.insertText(" Correction.");
-  await find(".insert-clock").waitFor({ state: "detached" });
   await find(".review")
     .getByText(/Supporting text changed/)
     .waitFor();
@@ -369,7 +369,7 @@ try {
   await page.getByRole("button", { name: "Reject", exact: true }).click();
   await saved();
   assert.match((await state()).doc[0].text, /Correction/);
-  console.log("PASS changed source disarms the countdown without losing typing");
+  console.log("PASS changed source flags stale supporting text without losing typing");
   await find(".ProseMirror > p").last().click();
   await page.keyboard.type("@now Tighten this.");
   await page.keyboard.press("Enter");
@@ -464,7 +464,13 @@ try {
       ),
     );
   }
-  console.log("PASS project picture, preview and portable HTML / relative Markdown exports");
+  const projectRoot = (await state()).project.root;
+  writeFileSync(
+    join(projectRoot, "media", "Ferry (plot).svg"),
+    '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><circle cx="40" cy="40" r="30"/></svg>',
+  );
+  await page.waitForFunction(() => document.querySelector(".picture img")?.naturalWidth === 80);
+  console.log("PASS project picture, preview reload, and portable HTML / relative Markdown exports");
   assert.deepEqual(errors, []);
   console.log(
     "PASS outline, Markdown, CSV, pin selection, preview, manual approval, source return, deferred tasks, restart, chat and project file separation, mobile",

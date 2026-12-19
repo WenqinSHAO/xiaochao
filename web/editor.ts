@@ -59,6 +59,21 @@ function blocks(doc: Node) {
   return out;
 }
 
+function lockedTouched(before: Node, after: Node, locked: Set<string>) {
+  if (!locked.size) return false;
+  const present = new Map<string, { kind: string; text: string }>();
+  after.forEach((node) => {
+    present.set(node.attrs.id, { kind: node.attrs.kind, text: node.textContent });
+  });
+  let touched = false;
+  before.forEach((node) => {
+    if (!locked.has(node.attrs.id)) return;
+    const now = present.get(node.attrs.id);
+    if (!now || now.kind !== node.attrs.kind || now.text !== node.textContent) touched = true;
+  });
+  return touched;
+}
+
 export function editor(
   initial: Block[],
   ui: {
@@ -70,6 +85,8 @@ export function editor(
     shortcut: (command: Shortcut) => void;
     shortcutHint: (command: Shortcut) => string;
     shortcutBlocked: (command: Shortcut) => string;
+    locked: () => Set<string>;
+    lockedBlocked: () => void;
     decorations: (doc: Node) => Decoration[];
   },
 ) {
@@ -377,6 +394,11 @@ export function editor(
     dispatchTransaction(tr: Transaction) {
       const previous = view.state;
       const next = previous.apply(tr);
+      if (tr.docChanged && lockedTouched(previous.doc, next.doc, ui.locked())) {
+        ui.lockedBlocked();
+        toolbar();
+        return;
+      }
       if (tr.docChanged) {
         menuIndex = 0;
         dismissed = false;

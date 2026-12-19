@@ -46,6 +46,18 @@ def save(root, path, data):
 
 
 def handle(root, request):
+    if request["op"] == "versions":
+        paths = request.get("paths")
+        check(isinstance(paths, list) and len(paths) <= 100
+              and all(isinstance(p, str) and len(p) <= 500 for p in paths),
+              "Invalid picture list.")
+        versions = {}
+        for path in paths:
+            try:
+                versions[path] = project.stamp(root, path, extensions=FORMATS)
+            except project.LibraryError:
+                versions[path] = None
+        return dict(versions=versions)
     path = request["path"]
     if request["op"] == "import":
         check(project.component(path), "Choose a picture filename.")

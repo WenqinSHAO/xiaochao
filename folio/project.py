@@ -116,6 +116,17 @@ def bytes_of(root, relative, *, extensions=KINDS):
     return data, version(info)
 
 
+def stamp(root, relative, *, extensions=KINDS):
+    with parent(root, relative, extensions=extensions) as (fd, name):
+        handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        try:
+            info = os.fstat(handle)
+            check(stat.S_ISREG(info.st_mode), "Choose a regular file.")
+        finally:
+            os.close(handle)
+    return version(info)
+
+
 def read(root, relative):
     from .annotations import load
     data, stamp = bytes_of(root, relative)

@@ -124,25 +124,30 @@ try {
   await click("#inspector button");
   console.log("PASS concurrent typing, heading, adjusted acceptance, undo and restart");
   if (!live) {
+    const lockedBefore = (await state()).doc[2].text;
     await ask(a);
     await click(a);
     await press("End");
     await type(" Human edit.");
+    assert.match(await find("#error").textContent(), /locked/i);
+    assert.equal((await state()).doc[2].text, lockedBefore);
     await find(".review").waitFor();
-    assert.match(await find(".review").innerText(), /target changed/i);
     await page.reload();
-    await find(".review").waitFor();
-    await page.getByText("Discard", { exact: true }).click();
-    await saved();
-    assert.match((await state()).doc[2].text, /Human edit\./);
-    await ask(a);
     await find(".review").waitFor();
     await click(a);
     await press("End");
-    await type(" Another edit.");
-    await page.getByText("Discard", { exact: true }).click();
+    await type(" Still blocked.");
+    assert.match(await find("#error").textContent(), /locked/i);
+    assert.equal((await state()).doc[2].text, lockedBefore);
+    await page.getByRole("button", { name: "Reject", exact: true }).click();
     await saved();
     assert.equal((await state()).runs.at(-1).status, "rejected");
+    assert.doesNotMatch((await state()).doc[2].text, /Human edit|Still blocked/);
+    await click(a);
+    await press("End");
+    await type(" Allowed edit.");
+    await saved();
+    assert.match((await state()).doc[2].text, /Allowed edit\./);
     await ask(a);
     await click(b);
     await press("Home");
@@ -422,13 +427,15 @@ try {
     await type("Add an ending.");
     await press("Enter");
     await type("Continue typing.");
-    await find(".insert-clock").waitFor();
-    await find(".insert-clock").scrollIntoViewIfNeeded();
-    await shot("countdown");
-    await find(".review").waitFor({ state: "detached", timeout: 15500 });
+    await find(".review").waitFor();
+    assert.equal(await find(".insert-clock").count(), 0);
+    await saved();
+    assert.equal((await state()).runs.at(-1).status, "ready");
+    await page.getByRole("button", { name: "Accept", exact: true }).click();
     await saved();
     const inserted = await state();
-    assert.equal(inserted.runs.at(-1).automatic, true);
+    assert.ok(!inserted.runs.at(-1).automatic);
+    assert.equal(inserted.runs.at(-1).status, "accepted");
     assert.deepEqual(
       inserted.doc.slice(-3).map((b) => b.text),
       ["@now Add an ending.", inserted.runs.at(-1).proposal, "Continue typing."],
@@ -445,8 +452,7 @@ try {
     await press("Enter");
     await type("@now Write another ending.");
     await press("Enter");
-    await find(".insert-clock").waitFor();
-    await page.getByRole("button", { name: "Review manually" }).click();
+    await find(".review").waitFor();
     assert.equal(await find(".insert-clock").count(), 0);
     await page.reload();
     await find(".review").waitFor();
@@ -564,7 +570,7 @@ try {
       ["@tdodo Test typo", "@todo Save despite rejection", "Autosave still works."],
     );
     console.log(
-      "PASS command menu, retained lines, revision, countdown, undo, typo and save recovery",
+      "PASS command menu, retained lines, revision, manual review, undo, typo and save recovery",
     );
     await page.unroute("**/change");
     await press("Enter");

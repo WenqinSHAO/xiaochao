@@ -288,7 +288,7 @@ function manuscript(body: HTMLElement, input: Snapshot) {
 // Render only the saved input. Never reconstruct old requests from the live draft.
 export async function inspectContext(
   source: ModelContext | Promise<ModelContext>,
-  mode: "discuss" | "revise" | "command" | "document",
+  mode: "discuss" | "revise" | "command" | "document" | "discussion",
   adapter: string,
   revision?: number,
   lookup?: { number: number; modelContext: ModelContext },
@@ -348,9 +348,11 @@ export async function inspectContext(
       const scope =
         context.outputSchema.properties.operation?.enum[0] === "insert"
           ? "Insert · new paragraph"
-          : mode === "revise"
-            ? "Revise · one block"
-            : input.totalBlocks !== undefined
+          : mode === "discussion"
+            ? "Discuss suggestion · wording follow-up"
+            : mode === "revise"
+              ? "Revise · one block"
+              : input.totalBlocks !== undefined
               ? "Discuss · manuscript access"
               : Object.hasOwn(input, "paragraph")
                 ? "Discuss · passage attached"

@@ -42,21 +42,29 @@ class Integrity(unittest.TestCase):
         self.assertEqual(sum(bool(x.get("duplicate")) for x in receipts), 1)
         self.assertEqual(self.store.state()["rev"],3)
 
-    def test_deleted_before_reply(self):
+    def test_locked_target_cannot_be_deleted(self):
+        original = copy.deepcopy(self.doc)
+        self.doc.pop(0)
+        with self.assertRaises(Invalid):
+            self.change("save")
+        self.assertEqual(self.store.state()["doc"], original)
+        self.doc[:] = original
+        self.change("cancel")
         self.doc.pop(0)
         self.change("save")
-        self.store.update(self.run_id, result=self.result)
-        self.assertEqual(self.change("accept", text="bad")["run"]["status"],"conflict")
-        self.assertEqual(self.store.state()["doc"],self.doc)
+        self.assertEqual([b["id"] for b in self.store.state()["doc"]], ["b"])
 
-    def test_overlap_at_click(self):
+    def test_locked_target_cannot_be_edited_at_click(self):
         self.store.update(self.run_id, result=self.result)
+        original = copy.deepcopy(self.doc)
         self.doc[0]["text"]="mine"
-        r = self.change("accept", text="bad")["run"]
-        self.assertEqual(r["status"],"conflict")
-        self.assertEqual(self.store.state()["doc"],self.doc)
+        with self.assertRaises(Invalid):
+            self.change("accept", text="bad")
+        self.assertEqual(self.store.state()["doc"], original)
+        self.doc[:] = original
         self.change("reject")
-        self.assertEqual(self.store.state()["rev"],3)
+        self.assertEqual(self.store.state()["doc"], original)
+        self.assertEqual(self.store.state()["runs"][0]["status"], "rejected")
 
     def test_invalid_operation(self):
         for result in (dict(self.result,target="b"), dict(self.result,doc=self.doc),
@@ -171,21 +179,41 @@ class Integrity(unittest.TestCase):
             self.store.update(self.run_id, result=dict(operation="replace",target="cmd",text="bad"))
         self.store.update(self.run_id, result=dict(operation="insert",target="here",text="new"))
         self.doc[-1]["text"] = "still typing"
+        self.change("save")
         with self.assertRaises(Invalid):
             self.change("accept", text="different", automatic=True)
-        self.change("accept", text="new", automatic=True)
+        with self.assertRaises(Invalid):
+            self.change("accept", text="new", automatic=True)
+        self.assertEqual(self.store.state()["doc"], self.doc)
+        self.change("accept", text="new")
         state = self.store.state()
         self.assertEqual([b["text"] for b in state["doc"]][-3:],
                          ["@now Make it crisp","new","still typing"])
-        self.assertTrue(state["runs"][-1]["automatic"])
+        self.assertFalse(state["runs"][-1].get("automatic"))
         self.assertEqual(state["doc"][-2]["id"],state["runs"][-1]["insertId"])
 
-    def test_edited_command_blocks_insertion(self):
+    def test_insert_may_repeat_anchor_text_and_feedback_is_empty_original(self):
+        self.command()
+        self.store.update(self.run_id, result=dict(operation="insert", target="1", text="same"))
+        self.assertEqual(self.store.state()["runs"][-1]["status"], "ready")
+        fb = self.change("feedback", id=self.run_id, prompt="Why?")["run"]
+        message = json.loads(fb["discussion"][-1]["modelContext"]["input"][0]["text"])
+        self.assertEqual(message["operation"], "insert")
+        self.assertEqual(message["original"], "")
+        self.change("cancel", id=self.run_id)
+        self.change("accept", text="same")
+        state = self.store.state()
+        self.assertEqual(state["doc"][1], dict(id=state["runs"][-1]["insertId"], kind="p", text="same"))
+        self.assertEqual(state["doc"][0]["text"], "same")
+
+    def test_locked_command_anchor_cannot_be_edited(self):
         self.command()
         self.store.update(self.run_id, result=dict(operation="insert",target="here",text="new"))
+        original = copy.deepcopy(self.doc)
         self.doc[-2]["text"]="Changed my mind"
-        self.assertEqual(self.change("accept",text="new",automatic=True)["run"]["status"],"conflict")
-        self.assertEqual(self.store.state()["doc"],self.doc)
+        with self.assertRaises(Invalid):
+            self.change("accept", text="new")
+        self.assertEqual(self.store.state()["doc"], original)
 
     def test_revise_above_needs_manual_acceptance(self):
         self.command()
@@ -369,6 +397,98 @@ class Integrity(unittest.TestCase):
 
     def test_cited_paragraph_changed_after_reply(self):
         self.stale_support(changed=0, before=False)
+
+    def test_pending_proposals_lock_only_their_scoped_blocks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "test.sqlite")
+            doc = [dict(id="a", kind="p", text="Alpha."),
+                   dict(id="b", kind="p", text="Beta."),
+                   dict(id="c", kind="p", text="Gamma.")]
+
+            def change(op, **extra):
+                return store.change(dict(op=op, rev=store.state()["rev"], doc=doc, **extra),
+                                    "Test")
+
+            def start_revise(target, prompt="Revise"):
+                return change("start", mode="revise", target=target, prompt=prompt)["run"]
+
+            first = start_revise("a")
+            with self.assertRaises(Invalid):
+                start_revise("b", "While working")
+            store.update(first["id"], result=dict(operation="replace", target="a", text="One."))
+            self.assertEqual(store.state()["runs"][-1]["status"], "ready")
+            # A pending review does not block a turn on a different paragraph.
+            second = start_revise("b")
+            store.update(second["id"], result=dict(operation="replace", target="b", text="Two."))
+            self.assertEqual([r["status"] for r in store.state()["runs"]], ["ready", "ready"])
+            for mode, target in [("revise", "a"), ("revise", "b"), ("discuss", "a"),
+                                 ("document", None)]:
+                with self.assertRaises(Invalid):
+                    change("start", mode=mode, target=target, prompt="Blocked")
+            detached = change("start", mode="discuss", target=None, prompt="Question")["run"]
+            store.update(detached["id"], result={"answer": "Answer"})
+            change("accept", id=first["id"], text="One.")
+            doc[0]["text"] = "One."
+            self.assertEqual(store.state()["runs"][0]["status"], "accepted")
+            self.assertEqual(store.state()["runs"][1]["status"], "ready")
+            with self.assertRaises(Invalid):
+                start_revise("b", "Still locked")
+            change("reject", id=second["id"])
+            third = start_revise("b", "After release")
+            self.assertEqual(third["status"], "working")
+
+    def test_command_and_document_scope_locks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "test.sqlite")
+            doc = [dict(id="a", kind="p", text="Alpha."),
+                   dict(id="b", kind="p", text="Beta."),
+                   dict(id="cmd", kind="note", text="@now Rewrite this")]
+
+            def change(op, **extra):
+                return store.change(dict(op=op, rev=store.state()["rev"], doc=doc, **extra),
+                                    "Test")
+
+            command = change("start", mode="command", shortcut="now", commandId="cmd",
+                             prompt="Rewrite this")["run"]
+            store.update(command["id"], result=dict(operation="replace", target="1", text="New."))
+            ready = store.state()["runs"][-1]
+            self.assertEqual(ready["status"], "ready")
+            with self.assertRaises(Invalid):
+                change("start", mode="revise", target="a", prompt="Conflict")
+            other = change("start", mode="revise", target="b", prompt="Elsewhere")["run"]
+            store.update(other["id"], result=dict(operation="replace", target="b", text="Changed."))
+            change("reject", id=command["id"])
+            change("cancel", id=other["id"])
+            # Document review locks every proposed target and excludes other requests.
+            review = change("start", mode="document", prompt="Outline")["run"]
+            store.update(review["id"], result=dict(answer="Plan", changes=[
+                dict(operation="replace", target=1, kind="p", text="Revised.")]))
+            self.assertEqual(store.state()["runs"][-1]["status"], "ready")
+            with self.assertRaises(Invalid):
+                change("start", mode="revise", target="a", prompt="Blocked")
+            target_b = change("start", mode="revise", target="b", prompt="Allowed")
+            self.assertEqual(target_b["run"]["status"], "working")
+
+    def test_command_scope_and_result_cannot_overlap_a_lock(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "test.sqlite")
+            doc = [dict(id="a", kind="p", text="Alpha."),
+                   dict(id="b", kind="p", text="Beta."),
+                   dict(id="cmd", kind="note", text="@now Revise"),
+                   dict(id="next", kind="p", text="")]
+            revise = store.change(dict(op="start", rev=1, doc=doc, mode="revise",
+                                       target="a", prompt="Revise"), "Test")["run"]
+            store.update(revise["id"], result=dict(operation="replace", target="a",
+                                                   text="New alpha."))
+            command = store.change(dict(op="start", rev=store.state()["rev"], doc=doc,
+                                        mode="command", shortcut="now", commandId="cmd",
+                                        prompt="Revise"), "Test")["run"]
+            with self.assertRaises(Invalid):
+                store.read_tool(command["id"], "mark_edit_scope", {"blocks": [1]})
+            with self.assertRaises(Invalid):
+                store.update(command["id"], result=dict(operation="replace", target="1",
+                                                        text="Conflicting."))
+            self.assertEqual(store.state()["doc"], doc)
 
     def test_legacy_task_keeps_frozen_excerpts(self):
         from folio.store import put

@@ -58,6 +58,7 @@ def command_sources(db, data):
         require(refs and not data.get("pins"), "Reopen the linked note to check its sources.")
         return refs
     if data.get("shortcut") == "source":
+        require(isinstance(data.get("pins"), list) and data["pins"], "Choose saved excerpts.")
         return library.excerpts(db, data["pins"])
 
 
@@ -164,6 +165,8 @@ def preview(data, db=None, root=None):
 
 def event(run, status):
     run["status"] = status
+    if status not in ("working", "queued"):
+        run.pop("approval", None)
     run["events"].append({"status": status, "at": time.time()})
 
 
@@ -209,6 +212,61 @@ def preceding(doc, anchor):
             previous = b
 
 
+def command_locks(doc, command_id):
+    return {command_id}
+
+
+def run_locks(doc, run):
+    if run["status"] not in ACTIVE:
+        return set()
+    ids = set(run.get("focus") or [])
+    if run.get("target"):
+        ids.add(run["target"])
+    if run.get("mode") == "command" and run.get("commandId") and not run.get("focus"):
+        ids.update(command_locks(doc, run["commandId"]))
+    if run.get("commandId") and run.get("target") == run.get("commandId"):
+        ids.update(command_locks(doc, run["commandId"]))
+    for change in run.get("changes") or []:
+        anchor = (change.get("base") or {}).get("id")
+        if anchor:
+            ids.add(anchor)
+        elif change.get("operation") == "insert":
+            ids.add("__start__")
+    return ids
+
+
+def request_locks(doc, data):
+    mode = data.get("mode")
+    if mode == "document":
+        return None
+    ids = set()
+    if data.get("target"):
+        ids.add(data["target"])
+    if mode == "command" or data.get("shortcut") is not None:
+        command_id = data.get("commandId")
+        if command_id:
+            ids.update(command_locks(doc, command_id))
+    return ids
+
+
+def other_locks(previous_runs, doc, exclude=None):
+    locked = set()
+    for run in previous_runs:
+        if run["id"] == exclude or run["status"] not in ACTIVE:
+            continue
+        locked |= run_locks(doc, run)
+    return locked
+
+
+def check_request_locks(previous_runs, doc, data, exclude=None):
+    locked = other_locks(previous_runs, doc, exclude)
+    if data.get("mode") == "document":
+        require(not locked, "Finish or discard pending edits before starting a document review.")
+        return
+    candidate = request_locks(doc, data) or set()
+    require(not (candidate & locked), "That paragraph is locked by another pending request.")
+
+
 def check_support(run, doc):
     if "support" not in run or run.get("manual"):
         return False
@@ -229,7 +287,7 @@ def finish_feedback(r, result=None, error=None):
                 isinstance(result["answer"], str) and result["answer"].strip() and
                 line(result["proposal"]), "Invalid discussion reply.")
         if result["proposal"].strip():
-            require(result["proposal"] != r["base"]["text"], "No change proposed.")
+            require(r.get("insertId") or result["proposal"] != r["base"]["text"], "No change proposed.")
             r["proposal"] = result["proposal"]
         exchange.update(result)
     r.pop("reviewing")
@@ -363,7 +421,13 @@ class Store:
                 require(note and note["kind"] == "note" and not block(doc, key), "Choose a new note.")
                 refs = library.attach(db, self.root, key, data)
             previous_runs = runs(db)
-            current = next((r for r in reversed(previous_runs) if r["status"] in ACTIVE), None)
+            working_run = next((r for r in reversed(previous_runs) if r["status"] == "working"), None)
+            locked = other_locks(previous_runs, doc)
+            if locked and doc != incoming:
+                incoming_blocks = {b["id"]: b for b in incoming}
+                for b in doc:
+                    if b["id"] in locked and incoming_blocks.get(b["id"]) != b:
+                        raise Invalid("This paragraph is locked until its proposal is accepted or rejected.")
             if doc != incoming:
                 action = data.get("action", "Edited")
                 require(action in ("Edited", "Undo", "Redo"), "Invalid action.")
@@ -378,40 +442,52 @@ class Store:
                             put(db, past)
                             break
                 doc = incoming
-            if current and check_support(current, doc):
-                put(db, current)
-            if current and current["mode"] == "revise" and (
-                block(doc, current["target"]) != current["base"] or data.get("touched") == current["id"]
-            ):
-                current["overlap"] = True
-                if current["status"] == "ready":
-                    event(current, "conflict")
-                put(db, current)
-
-            if current and current.get("changes") and not edits.matches(doc, current["changes"]):
-                if current["status"] == "ready":
-                    event(current, "conflict")
-                    put(db, current)
+            active_runs = [r for r in previous_runs if r["status"] in ACTIVE]
+            touched_raw = data.get("touched")
+            touched = {touched_raw} if isinstance(touched_raw, str) else set(touched_raw or [])
+            for active in active_runs:
+                changed_run = False
+                if check_support(active, doc):
+                    changed_run = True
+                if active["mode"] == "revise" and (
+                    block(doc, active["target"]) != active["base"]
+                    or active["id"] in touched
+                ):
+                    active["overlap"] = True
+                    if active["status"] == "ready":
+                        event(active, "conflict")
+                    changed_run = True
+                if active.get("changes") and not edits.matches(doc, active["changes"]):
+                    if active["status"] == "ready":
+                        event(active, "conflict")
+                        changed_run = True
+                if changed_run:
+                    put(db, active)
             if op == "feedback":
-                require(current and current["id"] == data["id"] and current["mode"] == "revise"
-                        and current["status"] == "ready", "The proposal changed. Check its current text.")
+                require(not working_run, "Wait for the active turn to finish.")
+                r = next((item for item in previous_runs if item["id"] == data["id"]), None)
+                require(r and r["mode"] == "revise" and r["status"] == "ready",
+                        "The proposal changed. Check its current text.")
                 prompt = data["prompt"].strip()
                 require(0 < len(prompt) <= 12000, "Write a follow-up question or instruction.")
-                ctx = edits.feedback_context(current, prompt)
-                current.setdefault("originalProposal", current["proposal"])
-                current.setdefault("discussion", []).append(dict(instruction=prompt, before=current["proposal"],
-                                                              modelContext=ctx, at=time.time()))
-                current.update(reviewing=uid(), manual=True)
-                event(current, "working")
-                put(db, current)
-                return dict(rev=rev, run=current)
+                ctx = edits.feedback_context(r, prompt)
+                r.setdefault("originalProposal", r["proposal"])
+                r.setdefault("discussion", []).append(dict(instruction=prompt, before=r["proposal"],
+                                                        modelContext=ctx, at=time.time()))
+                r.update(reviewing=uid(), manual=True)
+                event(r, "working")
+                put(db, r)
+                return dict(rev=rev, run=r)
             if op == "attach":
-                return dict(rev=rev, run=current, sources=refs)
+                return dict(rev=rev, run=active_runs[-1] if active_runs else None,
+                            runs=[r for r in previous_runs if r["status"] in ACTIVE], sources=refs)
             if op == "save":
-                return dict(rev=rev, run=current, outcomes=[r for r in previous_runs
+                return dict(rev=rev, run=active_runs[-1] if active_runs else None,
+                            runs=[r for r in previous_runs if r["status"] in ACTIVE],
+                            outcomes=[r for r in previous_runs
                     if r.get("outcomes") and r["outcomes"][-1]["revision"] == rev])
             if op in ("start", "queue"):
-                require(op == "queue" or not current, "Finish the open request first.")
+                require(op == "queue" or not working_run, "Wait for the active turn to finish.")
                 shortcut = data.get("shortcut")
                 if op == "queue" or shortcut is not None or data["mode"] == "command":
                     require(data["mode"] in ("command", "discuss") and shortcut in ("now", "todo", "note", "source"),
@@ -425,6 +501,7 @@ class Store:
                 sources = command_sources(db, data) if data["mode"] == "command" else None
                 r = prepare_request(data, doc, parent, sources, db, self.root)
                 require(r["prompt"], "Enter an instruction.")
+                check_request_locks(previous_runs, doc, r)
                 r.update(id=uid(), baseRev=rev, events=[], adapter=adapter, appVersion="0.1")
                 if op == "queue" or shortcut in ("note", "source"):
                     r["manual"] = True
@@ -435,11 +512,13 @@ class Store:
                 r = get_run(db, data["id"])
                 require(r["status"] == "queued" and r["mode"] in ("discuss", "command"), "Task is already closed.")
                 if op == "run-task":
-                    require(not current, "Finish the open request first.")
+                    require(not working_run, "Wait for the active turn to finish.")
+                    check_request_locks(previous_runs, doc, r)
                     # Preserve the exact excerpt and request prepared when the task was written.
                     r.setdefault("requestMode", r["mode"])
                     r.update(adapter=adapter, dispatchRev=rev, manual=True)
-                    r.pop("activity", None)
+                    for field in ("activity", "focus", "commentary", "webSearches", "toolFailures"):
+                        r.pop(field, None)
                     if r.get("deferred"):
                         r["context"]["todo"] = r["deferred"]["text"]
                     if r["mode"] == "command":
@@ -458,8 +537,8 @@ class Store:
                 put(db, r)
                 return dict(rev=rev, run=r)
             require(op in ("accept", "reject", "cancel"), "Unknown action. Restart Folio to load the latest version.")
-            require(current and current["id"] == data["id"], "Request is closed.")
-            r = current
+            r = next((item for item in previous_runs if item["id"] == data["id"]), None)
+            require(r and r["status"] in ACTIVE, "Request is closed.")
             if r.get("reviewing"):
                 require(op == "cancel", "Wait for the discussion to finish.")
                 token = r["reviewing"]
@@ -470,7 +549,8 @@ class Store:
                 require(isinstance(data["reason"], str) and len(data["reason"]) <= 2000, "Shorten the reason.")
                 r["reason"] = data["reason"]
             if op == "accept" and r.get("changes"):
-                require(not data.get("automatic") and r["status"] == "ready" and edits.matches(doc, r["changes"]),
+                require(not data.get("automatic"), "Automatic acceptance is disabled. Review the edit manually.")
+                require(r["status"] == "ready" and edits.matches(doc, r["changes"]),
                         "The document changed. Review the current version.")
                 try:
                     updated = edits.apply(doc, r["changes"], data["selected"])
@@ -481,32 +561,28 @@ class Store:
                 event(r, "accepted" if len(r["selected"]) == len(r["changes"]) else "adjusted")
                 r["revision"] = rev = revision(db, updated, r["adapter"], "Applied document edits", r["id"])
                 put(db, r)
-                return dict(rev=rev, run=r)
+                return dict(rev=rev, run=r,
+                            runs=[x for x in previous_runs if x["status"] in ACTIVE])
             if op == "accept":
                 if r["status"] == "conflict":
-                    return dict(rev=rev, run=r)
+                    return dict(rev=rev, run=r,
+                                runs=[x for x in previous_runs if x["status"] in ACTIVE])
+                require(not data.get("automatic"), "Automatic acceptance is disabled. Review the edit manually.")
                 require(r["status"] == "ready" and block(doc, r["target"]) == r["base"],
                         "No matching proposal.")
                 text = data["text"]
                 require(line(text) and text.strip(), "Enter one nonempty paragraph.")
                 b = block(doc, r["target"])
                 adjusted = text != r["proposal"]
-                automatic = data.get("automatic", False)
-                require(not automatic or (r.get("insertId") and r["target"] == r.get("commandId")
-                                          and not r.get("manual") and r.get("shortcut") == "now" and not adjusted),
-                        "Only an unchanged insertion can be accepted automatically.")
                 if r.get("insertId"):
                     require(not block(doc, r["insertId"]), "Insertion already exists.")
                     doc.insert(doc.index(b)+1, dict(id=r["insertId"], kind="p", text=text))
-                    r["automatic"] = bool(automatic)
                 else:
                     require(text != b["text"], "The wording is unchanged.")
                     b["text"] = text
                 event(r, "adjusted" if adjusted else "accepted")
                 r["final"] = text
                 decision = "Edited and accepted" if adjusted else "Accepted"
-                if automatic:
-                    decision = "Inserted after countdown"
                 r["revision"] = rev = revision(db, doc, "You + " + r["adapter"] if adjusted else r["adapter"],
                                                decision, r["id"])
             elif op == "cancel":
@@ -518,7 +594,60 @@ class Store:
             else:
                 raise Invalid("Unknown action.")
             put(db, r)
-            return dict(rev=rev, run=r)
+            return dict(rev=rev, run=r,
+                        runs=[x for x in previous_runs if x["status"] in ACTIVE])
+
+    def request_approval(self, key, method, title, detail, params):
+        with self.transaction() as db:
+            run = get_run(db, key)
+            require(run["status"] == "working" and not run.get("approval"), "Approval is unavailable.")
+            approval = dict(id=uid(), method=method, title=title, detail=detail, params=params,
+                            at=time.time())
+            run["approval"] = approval
+            run["activity"] = "approval"
+            put(db, run)
+            return approval["id"]
+
+    def approval_state(self, key, approval_id):
+        db = sqlite3.connect(self.path, timeout=8)
+        try:
+            row = db.execute("SELECT data FROM runs WHERE id=?", (key,)).fetchone()
+            if not row:
+                return {"closed": True}
+            run = unpack(row[0])
+            if run["status"] != "working":
+                return {"closed": True}
+            approval = run.get("approval") or {}
+            if approval.get("id") != approval_id:
+                return {"closed": True}
+            return {"decision": approval.get("decision")}
+        finally:
+            db.close()
+
+    def decide_approval(self, data):
+        run_id, approval_id, decision = data["runId"], data["approvalId"], data["decision"]
+        require(isinstance(run_id, str) and isinstance(approval_id, str)
+                and decision in ("approve", "deny"), "Invalid approval decision.")
+        with self.transaction() as db:
+            run = get_run(db, run_id)
+            require(run["status"] == "working", "Request is closed.")
+            approval = run.get("approval")
+            require(approval and approval.get("id") == approval_id and not approval.get("decision"),
+                    "Approval request changed.")
+            approval["decision"] = decision
+            approval["decidedAt"] = time.time()
+            put(db, run)
+            return dict(run=run)
+
+    def clear_approval(self, key, approval_id):
+        with self.transaction() as db:
+            run = get_run(db, key)
+            approval = run.get("approval")
+            if run["status"] == "working" and approval and approval.get("id") == approval_id:
+                run.setdefault("approvals", []).append(approval)
+                run.pop("approval", None)
+                run.pop("activity", None)
+                put(db, run)
 
     def read_tool(self, key, name, args):
         """Keep the original input immutable. Record what each in-turn tool actually returned."""
@@ -530,7 +659,10 @@ class Store:
                         and set(args) == {"blocks"} and isinstance(args["blocks"], list), "Invalid editing scope.")
                 seen = edits.supplied(run, original(db, run))
                 require(all(type(n) is int and n in seen for n in args["blocks"]), "Read complete blocks first.")
-                run["focus"] = [seen[n]["id"] for n in args["blocks"]]
+                focus = [seen[n]["id"] for n in args["blocks"]]
+                require(not (set(focus) & other_locks(runs(db), head(db)[1], exclude=run["id"])),
+                        "That paragraph is locked by another pending request.")
+                run["focus"] = list(dict.fromkeys([*(run.get("focus") or []), *focus]))
                 put(db, run)
                 return {"marked": args["blocks"]}
             reads = run.setdefault("reads", [])
@@ -593,6 +725,11 @@ class Store:
         require((op == "replace" and seen) or
                 (op == "insert" and (seen or target == run["commandId"])),
                 "The proposed edit is outside the supplied text.")
+        candidate = {target}
+        if target == run.get("commandId"):
+            candidate |= command_locks(head(db)[1], target)
+        require(not (candidate & other_locks(runs(db), head(db)[1], exclude=run["id"])),
+                "That paragraph is locked by another pending request.")
         # Bind the chosen ID to the original snapshot, even after a queued task
         # has waited through intervening edits. Never rebase by matching text.
         base = block(snapshot, target)
@@ -667,6 +804,15 @@ class Store:
                         changes = edits.proposal(r, original(db, r), result)
                     except ValueError:
                         raise Invalid("Invalid document edits or an unread target.") from None
+                    candidate = set()
+                    for change in changes:
+                        anchor = (change.get("base") or {}).get("id")
+                        if anchor:
+                            candidate.add(anchor)
+                        elif change["operation"] == "insert":
+                            candidate.add("__start__")
+                    require(not (candidate & other_locks(runs(db), head(db)[1], exclude=r["id"])),
+                            "The proposed edit overlaps a locked paragraph.")
                     r.update(answer=result["answer"], changes=changes, manual=True)
                     event(r, "answered" if not changes else "ready" if edits.matches(head(db)[1], changes) else "conflict")
                     put(db, r)
@@ -687,7 +833,8 @@ class Store:
                             and result["target"] == r["target"]
                             and result["operation"] == ("insert" if r.get("insertId") else "replace")
                             and line(result["text"]) and result["text"].strip()
-                            and result["text"] != r["base"]["text"], "Invalid or unchanged proposal.")
+                            and (r.get("insertId") or result["text"] != r["base"]["text"]),
+                            "Invalid or unchanged proposal.")
                     r["proposal"] = result["text"]
                     r["operation"] = result["operation"]
                     event(r, "conflict" if r.get("overlap") else "ready")

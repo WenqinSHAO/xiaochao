@@ -52,6 +52,64 @@ class ContextTest(unittest.TestCase):
                     live_reply(run, threading.Event(), lambda _: None, store)
                 self.assertEqual(sent, expected)
 
+    def test_approval_request_is_proxied_to_writer(self):
+        import time
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "test.sqlite")
+            doc = store.state()["doc"]
+            run = store.change(dict(op="start", rev=1, doc=doc, mode="discuss",
+                                    prompt="List files"), "Codex")["run"]
+            responded = {}
+            holder = {}
+
+            def emit(message):
+                holder["emit"](message)
+
+            def rpc(method, params):
+                if method == "account/read":
+                    return {"account": True}
+                if method == "thread/start":
+                    return {"thread": {"id": "thread"}, "model": "gpt"}
+                if method == "turn/start":
+                    emit({"id": 7, "method": "item/commandExecution/requestApproval",
+                          "params": {"threadId": "thread", "turnId": "turn", "itemId": "i",
+                                     "command": "ls -la", "cwd": str(store.root), "startedAtMs": 1}})
+                    emit({"method": "item/completed", "params": {
+                        "threadId": "thread", "turnId": "turn",
+                        "item": {"type": "agentMessage", "text": json.dumps({"answer": "Done"})}}})
+                    emit({"method": "turn/completed", "params": {
+                        "threadId": "thread", "turn": {"id": "turn", "status": "completed"}}})
+                    return {"turn": {"id": "turn"}}
+
+            def responder():
+                for _ in range(200):
+                    saved = store.state()["runs"][-1]
+                    approval = saved.get("approval")
+                    if approval:
+                        store.decide_approval({"runId": saved["id"], "approvalId": approval["id"],
+                                               "decision": "approve"})
+                        return
+                    time.sleep(.01)
+
+            thread = threading.Thread(target=responder)
+            thread.start()
+            with patch("folio.agent.CodexRPC") as client:
+                def emit(message):
+                    client.call_args.args[2](message)
+                holder["emit"] = emit
+                client.return_value.request.side_effect = rpc
+                client.return_value.respond.side_effect = (
+                    lambda ident, result=None, error=None: responded.update(
+                        id=ident, result=result, error=error))
+                result = live_reply(run, threading.Event(), lambda _: None, store)
+            thread.join()
+            self.assertEqual(result, {"answer": "Done"})
+            self.assertEqual(responded["id"], 7)
+            self.assertEqual(responded["result"], {"decision": "accept"})
+            saved = store.state()["runs"][-1]
+            self.assertNotIn("approval", saved)
+            self.assertEqual(saved["approvals"][-1]["decision"], "approve")
+
     def test_preview_cannot_attach_notes_or_omit_revision_target(self):
         note = {"id": "note", "kind": "note", "text": "PRIVATE"}
         for mode in ["discuss", "revise"]:
