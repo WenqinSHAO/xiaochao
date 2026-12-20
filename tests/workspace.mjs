@@ -846,4 +846,28 @@ async function checkCardReview() {
   assert.match(await record.innerText(), /2 accepted/);
   assert.equal(await find(".change-card").count(), 0);
   console.log("PASS resolved inline review updates in place after partial undo and redo");
+
+  await lines.last().click();
+  await page.keyboard.insertText(" ");
+  await press("Home");
+  await page.keyboard.insertText("@");
+  await find(".shortcut-menu").waitFor();
+  await page.getByRole("option", { name: /@note/ }).click();
+  await page.keyboard.insertText("keep this reminder");
+  await press("Enter");
+  await saved();
+  let spaced = await state();
+  assert.equal(spaced.doc.at(-2).kind, "note");
+  assert.equal(spaced.doc.at(-2).text, "keep this reminder");
+  await lines.last().click();
+  await page.keyboard.insertText(" @now Tighten this.");
+  await find('.shortcut[data-action="now"]').waitFor();
+  await press("Enter");
+  await find(".review").waitFor();
+  spaced = await state();
+  assert.equal(spaced.doc.at(-2).kind, "note");
+  assert.equal(spaced.doc.at(-2).text, "@now Tighten this.");
+  await find(".review").getByRole("button", { name: "Reject", exact: true }).click();
+  await saved();
+  console.log("PASS command detection ignores stray leading and trailing whitespace");
 }

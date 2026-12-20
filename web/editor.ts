@@ -187,12 +187,12 @@ export function editor(
   function commandLine(s: EditorState) {
     const { $from, empty } = s.selection;
     const node = $from.parent;
-    return empty &&
-      node.attrs.id === typedBlock &&
-      (node.attrs.kind === "p" || (node.attrs.kind === "note" && ui.linkedNote(node.attrs.id))) &&
-      $from.parentOffset === node.content.size
-      ? node.textContent
-      : "";
+    if (!empty ||
+        node.attrs.id !== typedBlock ||
+        (node.attrs.kind !== "p" && !(node.attrs.kind === "note" && ui.linkedNote(node.attrs.id))) ||
+        node.textContent.slice($from.parentOffset).trim())
+      return "";
+    return node.textContent.trim();
   }
   function options(s: EditorState) {
     const line = commandLine(s).toLowerCase();
@@ -247,8 +247,12 @@ export function editor(
       return true;
     }
     // Keep the command as a private note. The next paragraph belongs to the writer.
-    const tr = closeHistory(s.tr).setNodeAttribute($from.before(), "kind", "note");
-    tr.split($from.end(), 1, [{ type: schema.nodes.block, attrs: { kind: "p", id: uuid() } }]);
+    const line = commandLine(s);
+    const start = $from.start();
+    const tr = closeHistory(s.tr);
+    if (line !== $from.parent.textContent) tr.insertText(line, start, $from.end());
+    tr.setNodeAttribute($from.before(), "kind", "note");
+    tr.split(start + line.length, 1, [{ type: schema.nodes.block, attrs: { kind: "p", id: uuid() } }]);
     dispatch(tr.scrollIntoView());
     view.dispatch(closeHistory(view.state.tr));
     ui.shortcut(command);
@@ -530,7 +534,7 @@ export function editor(
           !isHistoryTransaction(tr) &&
           !tr.getMeta("paste") &&
           !tr.getMeta("action") &&
-          node.textContent.startsWith("@") &&
+          node.textContent.trimStart().startsWith("@") &&
           node.textContent !== previous.selection.$from.parent.textContent
             ? node.attrs.id
             : null;
