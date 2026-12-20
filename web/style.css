@@ -1611,6 +1611,9 @@ del {
   font-size: 12px;
   color: var(--rust);
 }
+.change-card button.primary {
+  color: white;
+}
 .change-card .change-card-title {
   font-weight: 600;
   color: var(--rust);
