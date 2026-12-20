@@ -10,6 +10,7 @@ from .project import check
 FORMATS = {".png": ("png", b"\x89PNG\r\n\x1a\n"), ".jpg": ("jpeg", b"\xff\xd8\xff"),
            ".jpeg": ("jpeg", b"\xff\xd8\xff"), ".gif": ("gif", b"GIF8"),
            ".webp": ("webp", b"RIFF"), ".svg": ("svg+xml", b"")}
+RASTER = {suffix: value for suffix, value in FORMATS.items() if suffix != ".svg"}
 SVG = "{http://www.w3.org/2000/svg}"
 
 
@@ -45,6 +46,11 @@ def save(root, path, data):
     return project.write_bytes(root, path, data, extensions=FORMATS)
 
 
+def read_picture(root, path):
+    data, stamp = project.bytes_of(root, path, extensions=FORMATS)
+    return data, validate(path, data), stamp
+
+
 def handle(root, request):
     if request["op"] == "versions":
         paths = request.get("paths")
@@ -64,6 +70,5 @@ def handle(root, request):
         data = base64.b64decode(request["data"], validate=True)
         return dict(path=save(root, "media/" + path, data))
     check(request["op"] == "read", "Unknown picture operation.")
-    data, _ = project.bytes_of(root, path, extensions=FORMATS)
-    mime = validate(path, data)
+    data, mime, _ = read_picture(root, path)
     return dict(url=f"data:{mime};base64," + base64.b64encode(data).decode())

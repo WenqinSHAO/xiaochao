@@ -109,6 +109,93 @@ class Tools(unittest.TestCase):
             with self.assertRaises((Invalid, LibraryError)):
                 self.read("read_artefact", path=path, offset=0)
 
+    def test_svg_plots_are_available_to_project_tools(self):
+        (self.root / "plots").mkdir()
+        svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>harbor plot</text></svg>'
+        (self.root / "plots" / "cover.svg").write_text(svg)
+        r = self.start(prompt="Review plots/cover.svg")
+        self.assertEqual(self.read("read_artefact", path="plots/cover.svg", offset=0)["text"], svg)
+        self.assertEqual(self.read("search_artefact", path="plots/cover.svg",
+                                   query="harbor", offset=0)["matches"][0]["preview"].strip(), svg)
+        self.store.update(r["id"], result=dict(answer="done"))
+        self.start(projectAccess=True)
+        self.assertEqual(self.read("list_project", start=0)["paths"], ["plots/cover.svg"])
+        result = self.read("search_project", query="harbor", start=0)["results"][0]
+        self.assertEqual((result["path"], result["offset"]), ("plots/cover.svg", 0))
+        with self.assertRaises(LibraryError):
+            self.read("read_artefact", path="plots/other.svg", offset=0)
+        self.store.update(self.run["id"], result=dict(answer="done"))
+        typo = self.start(prompt="Review plots/covr.svg")
+        self.assertEqual(typo["context"]["fileMatch"]["suggestion"], "plots/cover.svg")
+        self.assertEqual(self.store.artefacts(dict(op="tree"))["items"], [])
+
+    def test_raster_images_can_be_viewed_with_read_image(self):
+        (self.root / "plots").mkdir()
+        png = b"\x89PNG\r\n\x1a\n" + b"cover plot"
+        (self.root / "plots" / "cover.png").write_bytes(png)
+        r = self.start(prompt="Review plots/cover.png", projectAccess=True)
+        from folio.tools import readers
+        self.assertIn("read_image", {tool["name"] for tool in readers(r)})
+        self.assertEqual(self.read("list_project", start=0)["paths"], ["plots/cover.png"])
+        with self.assertRaises(LibraryError):
+            self.read("read_artefact", path="plots/cover.png", offset=0)
+        image = self.read("read_image", path="plots/cover.png")
+        self.assertEqual((image["path"], image["mime"], image["bytes"]),
+                         ("plots/cover.png", "image/png", len(png)))
+        self.assertTrue(image["_image"]["data_url"].startswith("data:image/png;base64,"))
+        saved = self.store.state()["runs"][-1]
+        stored = saved["reads"][-1]
+        self.assertEqual(stored["tool"], "read_image")
+        self.assertNotIn("_image", stored["result"])
+        self.assertNotIn("base64", json.dumps(stored))
+        (self.root / "notes.md").write_text("cover plot notes")
+        results = self.read("search_project", query="cover", start=0)["results"]
+        self.assertEqual([item["path"] for item in results], ["notes.md"])
+        (self.root / "plots" / "cover.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg"><text>x</text></svg>')
+        with self.assertRaisesRegex(LibraryError, "read_artefact"):
+            self.read("read_image", path="plots/cover.svg")
+        (self.root / "plots" / "cover.png").write_bytes(png + b" changed")
+        self.assertTrue(self.read("read_image", path="plots/cover.png").get("changedSinceRead"))
+        self.read("read_image", path="plots/cover.png")
+        self.read("read_image", path="plots/cover.png")
+        with self.assertRaisesRegex(LibraryError, "at most 4"):
+            self.read("read_image", path="plots/cover.png")
+
+    def test_codex_receives_inline_image_content_item(self):
+        (self.root / "plots").mkdir()
+        png = b"\x89PNG\r\n\x1a\n" + b"cover plot"
+        (self.root / "plots" / "cover.png").write_bytes(png)
+        r = self.start(document=True, prompt="View cover", projectAccess=True)
+        with patch("folio.agent.CodexRPC") as client:
+            def request(method, params):
+                if method == "account/read":
+                    return {"account": True}
+                if method == "thread/start":
+                    self.assertIn("read_image", [t["name"] for t in params["dynamicTools"]])
+                    return {"thread": {"id": "a"}}
+                if method == "turn/start":
+                    emit = client.call_args.args[2]
+                    def event(name, **kwargs):
+                        return dict(method=name, params=dict(threadId="a", turnId="b", **kwargs))
+                    emit(dict(event("item/tool/call", tool="read_image",
+                                    arguments=dict(path="plots/cover.png")), id=1))
+                    emit(event("item/completed", item=dict(
+                        type="agentMessage", text=json.dumps(dict(answer="Saw the plot.")))))
+                    emit(event("turn/completed", turn=dict(id="b", status="completed")))
+                    return {"turn": {"id": "b"}}
+            client.return_value.request.side_effect = request
+            self.assertEqual(live_reply(r, Event(), lambda _: None, self.store),
+                             {"answer": "Saw the plot."})
+            responses = [call.args[1] for call in client.return_value.respond.call_args_list
+                         if len(call.args) > 1 and isinstance(call.args[1], dict)]
+            item = responses[0]["contentItems"]
+            self.assertEqual(item[0]["type"], "inputText")
+            self.assertEqual(item[1]["type"], "inputImage")
+            self.assertTrue(item[1]["imageUrl"].startswith("data:image/png;base64,"))
+            saved = self.store.state()["runs"][-1]
+            self.assertNotIn("base64", json.dumps(saved["reads"]))
+
     def test_source_uses_cited_version(self):
         path = self.root/"a.csv"
         path.write_text("Route,Time\nEast,06:00")

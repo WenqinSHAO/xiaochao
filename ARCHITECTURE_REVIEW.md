@@ -64,8 +64,9 @@ Tools ([tools.py](folio/tools.py)):
 - `read_editorial` pages larger note and proposal collections. Assistant can use
   `read_decisions` for earlier choices without access to decision reasons.
 - `read_source` reads cited versions; `read_artefact`, `search_artefact`,
-  `list_project` and `search_project` read permitted project text with digests
-  to flag changes.
+  `list_project` and `search_project` read permitted project text and SVG plots
+  with digests to flag changes. `read_image` validates and sends permitted
+  raster images to the model while keeping only metadata in run history.
 - `write_artefact` creates fresh project files inside the project root (text,
   CSV/TSV, validated static SVG). Ordinary replies never create files.
 

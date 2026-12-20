@@ -361,6 +361,7 @@ def deepseek_reply(run, stop, record, store, model=None, client=None):
                     results.append({"role": "tool", "tool_call_id": call_id,
                                     "content": "Error: Tool arguments must be an object."})
                     continue
+                image = None
                 try:
                     if name == "web_search":
                         if not web:
@@ -378,7 +379,10 @@ def deepseek_reply(run, stop, record, store, model=None, client=None):
                         path = store.write_output(run["id"], args["path"], args["text"])
                         output = "Created " + path
                     elif name in names:
-                        output = compact(store.read_tool(run["id"], name, args))
+                        output = store.read_tool(run["id"], name, args)
+                        if isinstance(output, dict) and "_image" in output:
+                            output = dict(output)
+                            image = output.pop("_image")
                     else:
                         raise Invalid("Unknown tool.")
                     text = output if isinstance(output, str) else compact(output)
@@ -386,7 +390,12 @@ def deepseek_reply(run, stop, record, store, model=None, client=None):
                     message = str(exc)
                     record({"toolFailure": {"tool": name, "arguments": _operands(args), "error": message}})
                     text = "Error: " + message
-                results.append({"role": "tool", "tool_call_id": call_id, "content": text})
+                if image:
+                    content = [{"type": "text", "text": text},
+                               {"type": "image_url", "image_url": {"url": image["data_url"]}}]
+                    results.append({"role": "tool", "tool_call_id": call_id, "content": content})
+                else:
+                    results.append({"role": "tool", "tool_call_id": call_id, "content": text})
             messages.extend(results)
             touch()
             continue

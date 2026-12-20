@@ -155,7 +155,7 @@ def prepare_request(data, doc, parent=None, sources=None, db=None, root=None):
     if data.get("projectAccess") is True:
         run["projectAccess"] = True
     if mode == "command" or run.get("projectAccess") or run.get("document") or any(
-            ext in prompt.lower() for ext in project.KINDS):
+            ext in prompt.lower() for ext in project.TOOL_KINDS):
         run["fileAccess"] = True
         if root:
             hint = project.path_hint(root, prompt)
@@ -929,12 +929,16 @@ class Store:
                 result = tools.read(run, name, args, original(db, run), db, self.root)
             except ValueError:
                 raise Invalid("Invalid read request. Check the tool parameters and available scope.") from None
+            image = None
+            if isinstance(result, dict) and "_image" in result:
+                result = dict(result)
+                image = result.pop("_image")
             reads.append(dict(tool=name, arguments=args, result=result))
             run["activity"] = "read"
-            if name in ("search_project", "read_artefact", "search_artefact", "read_source"):
+            if name in ("search_project", "read_artefact", "search_artefact", "read_source", "read_image"):
                 run["manual"] = True
             put(db, run)
-            return result
+            return dict(result, _image=image) if image is not None else result
 
     def _resolve_command(self, db, run, result):
         require(isinstance(result, dict), "Invalid command reply.")

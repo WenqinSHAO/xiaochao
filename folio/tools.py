@@ -1,7 +1,10 @@
 """Bounded read-only tools. The store supplies the saved revision and authorizes each call."""
+import base64
+import hashlib
 import re
+from pathlib import Path
 
-from . import project
+from . import media, project
 from .context import find_blocks, manuscript, passage
 
 
@@ -25,11 +28,14 @@ PROJECT = [
     tool("search_project", "Find literal text in project files. Start at file 0, follow next for more.",
          query="string", start="integer"),
 ]
-FILE = tool("read_artefact", "Read a project-relative text file. Offset 0 starts at the beginning.",
+FILE = tool("read_artefact", "Read a project-relative text file or static SVG plot. Offset 0 starts at the beginning.",
             path="string", offset="integer")
 FIND = tool("search_artefact", "Search within one permitted file for literal text. "
             "Use offset 0 to start, then read_artefact around result offsets.",
             path="string", query="string", offset="integer")
+IMAGE = tool("read_image", "View a project raster image (PNG, JPEG, GIF or WebP). "
+             "Use read_artefact for SVG plots as XML. Up to 4 images per turn.",
+             path="string")
 SOURCE = tool("read_source", "Read around a saved excerpt by one-based source number. "
               "Use offset -1 around the selection, or a zero-based character offset.",
               source="integer", offset="integer")
@@ -59,7 +65,7 @@ def readers(run):
     if run.get("projectAccess"):
         specs.extend(PROJECT)
     if run.get("fileAccess"):
-        specs.extend((FILE, FIND))
+        specs.extend((FILE, FIND, IMAGE))
     return specs
 
 
@@ -84,17 +90,43 @@ def file_info(run, path, digest, text):
     return item
 
 
+def allowed_path(run, path):
+    named = re.search(r"(?<![\w./-])" + re.escape(path) + r"(?![\w/-]|\.\w)", run["prompt"])
+    hint = run["context"].get("fileMatch", {})
+    return (run.get("projectAccess") or named or path == hint.get("suggestion")
+            or any(path == f["path"] for f in run.get("files", [])))
+
+
+def image_read(run, path, root):
+    if path.casefold().endswith(".folio.md") or not allowed_path(run, path):
+        raise ValueError
+    suffix = Path(path).suffix.lower()
+    if suffix == ".svg":
+        raise project.LibraryError("Read SVG plots as XML with read_artefact.")
+    if suffix not in media.RASTER:
+        raise project.LibraryError("Choose a PNG, JPEG, GIF or WebP image in the project.")
+    if sum(step.get("tool") == "read_image" for step in run.get("reads", [])) >= 4:
+        raise project.LibraryError("Use at most 4 image reads per turn.")
+    try:
+        data, mime, _ = media.read_picture(root, path)
+    except project.LibraryError:
+        raise project.LibraryError("Cannot read that image. Check its relative path and format.") from None
+    digest = hashlib.sha256(data).hexdigest()
+    info = file_info(run, path, digest, "")
+    info.update(mime=mime, bytes=len(data))
+    return dict(info, _image=dict(mime=mime,
+                  data_url="data:" + mime + ";base64," + base64.b64encode(data).decode("ascii")))
+
+
 def project_read(run, name, args, root):
     if name in ("read_artefact", "search_artefact"):
         path = args["path"]
-        named = re.search(r"(?<![\w./-])" + re.escape(path) + r"(?![\w/-]|\.\w)", run["prompt"])
-        hint = run["context"].get("fileMatch", {})
-        allowed = (run.get("projectAccess") or named or path == hint.get("suggestion")
-                   or any(path == f["path"] for f in run.get("files", [])))
-        if path.casefold().endswith(".folio.md") or not allowed:
+        if path.casefold().endswith(".folio.md") or not allowed_path(run, path):
             raise ValueError
+        if Path(path).suffix.lower() in media.RASTER:
+            raise project.LibraryError("Use read_image to view raster images.")
         try:
-            text, digest, _, _ = project.read(root, path)
+            text, digest, _, _ = project.read(root, path, extensions=project.TOOL_KINDS)
         except project.LibraryError:
             raise project.LibraryError("Cannot read that file. Check its exact relative path and spelling with the writer.") from None
         info = file_info(run, path, digest, text)
@@ -108,7 +140,8 @@ def project_read(run, name, args, root):
                 info["matches"].append(dict(offset=offset, preview=text[offset:match.end()+100]))
             return info
         return dict(info, **excerpt(text, args["offset"]))
-    files = project.scan(root)
+    files = project.scan(root, extensions=project.TOOL_KINDS if name == "list_project"
+                         else project.TEXT_TOOL_KINDS)
     start = args["start"]
     if name == "list_project":
         page = dict(paths=[item["path"] for item in files[start:start+30]])
@@ -124,7 +157,7 @@ def project_read(run, name, args, root):
             break
         path = item["path"]
         try:
-            text, digest, _, _ = project.read(root, path)
+            text, digest, _, _ = project.read(root, path, extensions=project.TOOL_KINDS)
         except project.LibraryError:
             page["skipped"] = page.get("skipped", 0) + 1
             continue
@@ -167,6 +200,8 @@ def read(run, name, args, doc, db, root):
             (pin["source"],)).fetchone()
         offset = args["offset"] if args["offset"] >= 0 else max(0, pin["start"]-1000)
         return dict(path=path, digest=digest, selection=[pin["start"], pin["end"]], **excerpt(body, offset))
+    if name == "read_image":
+        return image_read(run, args["path"], root)
     if name in ("read_artefact", "search_artefact", "list_project", "search_project"):
         return project_read(run, name, args, root)
     blocks = manuscript(doc)

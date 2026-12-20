@@ -247,7 +247,8 @@ def model_context(run):
                  "proposed as command targets. Keep explicit revision targets fixed.")
     if run.get("fileAccess"):
         if run.get("projectAccess"):
-            task += " Use list_project, search_project and read_artefact for relevant supporting files."
+            task += (" Use list_project, search_project and read_artefact for relevant supporting files, "
+                     "including static SVG plots, and read_image to view project PNG, JPEG, GIF or WebP images.")
         else:
             task += " Use read_artefact for relative paths named in this instruction or created this turn."
         if run["context"].get("fileMatch"):

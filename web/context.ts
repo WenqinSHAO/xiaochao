@@ -42,6 +42,8 @@ export function describeRead(step: Pick<Read, "tool" | "arguments">) {
       return "Listed project files";
     case "search_project":
       return "Searched project files for “" + query + "”";
+    case "read_image":
+      return "Viewed image " + path;
     case "read_artefact":
       return "Read part of " + path;
     case "search_artefact":

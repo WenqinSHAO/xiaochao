@@ -131,7 +131,7 @@ class ContextTest(unittest.TestCase):
             from folio.tools import readers
             names = {tool["name"] for tool in readers(run)}
             self.assertTrue({"search_manuscript", "read_passage", "read_artefact",
-                             "list_project", "search_project"} <= names)
+                             "list_project", "search_project", "read_image"} <= names)
 
     def test_preview_cannot_attach_notes_or_omit_revision_target(self):
         note = {"id": "note", "kind": "note", "text": "PRIVATE"}

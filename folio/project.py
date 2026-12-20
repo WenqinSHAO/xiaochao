@@ -21,6 +21,10 @@ PROJECTS = "Folio Projects"
 KINDS = {".md": "markdown", ".markdown": "markdown", ".txt": "text",
          ".csv": "csv", ".tsv": "tsv", ".json": "text", ".yaml": "text",
          ".yml": "text", ".log": "text", ".rst": "text"}
+TEXT_TOOL_KINDS = {**KINDS, ".svg": "svg"}
+IMAGE_KINDS = {".png": "image", ".jpg": "image", ".jpeg": "image",
+               ".gif": "image", ".webp": "image"}
+TOOL_KINDS = {**TEXT_TOOL_KINDS, **IMAGE_KINDS}
 EXT = {"text": ".txt", "link": ".md", "markdown": ".md", "csv": ".csv", "tsv": ".tsv"}
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
@@ -45,12 +49,13 @@ def version(info):
     return f"{info.st_ino}-{info.st_size}-{info.st_mtime_ns}-{info.st_ctime_ns}"
 
 
-def scan(root):
+def scan(root, *, extensions=KINDS):
     files = []
     for folder, dirs, names, fd in os.fwalk(root, follow_symlinks=False):
         dirs[:] = [d for d in dirs if component(d)]
         for name in names:
-            if not component(name) or not kind(name) or name.casefold().endswith(".folio.md"):
+            item_kind = extensions.get(Path(name).suffix.lower())
+            if not component(name) or not item_kind or name.casefold().endswith(".folio.md"):
                 continue
             try:
                 info = os.stat(name, dir_fd=fd, follow_symlinks=False)
@@ -58,22 +63,24 @@ def scan(root):
                 continue
             if stat.S_ISREG(info.st_mode):
                 relative = (Path(folder) / name).relative_to(root).as_posix()
-                files.append(dict(path=relative, title=name, kind=kind(name), version=version(info)))
+                files.append(dict(path=relative, title=name, kind=item_kind, version=version(info)))
     return sorted(files, key=lambda f: f["path"].casefold())
 
 
 def path_hint(root, instruction):
     """Offer at most one close filename in the same folder. Leave source selection to Codex."""
     candidates = [s for s in re.findall(r"[\w/-]+(?:\.[\w-]+)+", instruction)
-                  if kind(s) and len(s) <= 256]
+                  if TOOL_KINDS.get(Path(s).suffix.lower()) and len(s) <= 256]
     if candidates:
-        paths = {f["path"] for f in scan(root)}
+        paths = {f["path"] for f in scan(root, extensions=TOOL_KINDS)}
         for path in candidates[:8]:
             if path in paths:
                 continue
             folder, _, name = path.rpartition("/")
+            kind = TOOL_KINDS.get(Path(path).suffix.lower())
             siblings = [p.rpartition("/")[2] for p in paths
-                        if p.rpartition("/")[0] == folder and kind(p) == kind(path)]
+                        if p.rpartition("/")[0] == folder
+                        and TOOL_KINDS.get(Path(p).suffix.lower()) == kind]
             matches = get_close_matches(name, siblings, n=2, cutoff=.9)
             if len(matches) == 1:
                 return dict(missing=path, suggestion=folder + "/" + matches[0] if folder else matches[0])
@@ -127,10 +134,13 @@ def stamp(root, relative, *, extensions=KINDS):
     return version(info)
 
 
-def read(root, relative):
+def read(root, relative, *, extensions=KINDS):
     from .annotations import load
-    data, stamp = bytes_of(root, relative)
-    data, entries = load(root, relative, data)
+    data, stamp = bytes_of(root, relative, extensions=extensions)
+    if Path(relative).suffix.lower() in KINDS:
+        data, entries = load(root, relative, data)
+    else:
+        entries = []
     check(len(data) <= 2_000_000, "Choose a file up to 2 MB.")
     try:
         text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")

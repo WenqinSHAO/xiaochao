@@ -234,9 +234,13 @@ def live_reply(run, stop, record, store):
                 if (method == "item/tool/call" and p.get("tool") in {t["name"] for t in tools}
                         and p.get("threadId") == tid and p.get("turnId") == turn_id and not stop.is_set()):
                     args = p.get("arguments")
+                    image = None
                     try:
                         if p["tool"] != "write_artefact":
                             result = store.read_tool(run["id"], p["tool"], args)
+                            if isinstance(result, dict) and "_image" in result:
+                                result = dict(result)
+                                image = result.pop("_image")
                             ok, message = True, compact(result)
                         elif not isinstance(args, dict) or set(args) != {"path", "text"}:
                             raise Invalid("Supply path and text.")
@@ -251,7 +255,10 @@ def live_reply(run, stop, record, store):
                                     (type(v) is int or isinstance(v, str) and len(v) <= 500)} if isinstance(args, dict) else {}
                         record({"toolFailure": {"tool": p["tool"], "arguments": operands, "error": message}})
                     last_activity = time.monotonic()
-                    rpc.respond(msg["id"], {"success": ok, "contentItems": [{"type": "inputText", "text": message}]})
+                    items = [{"type": "inputText", "text": message}]
+                    if ok and image:
+                        items.append({"type": "inputImage", "imageUrl": image["data_url"]})
+                    rpc.respond(msg["id"], {"success": ok, "contentItems": items})
                     continue
                 if method in APPROVALS and p.get("threadId") in (None, tid):
                     title, detail = approval_info(method, p)

@@ -121,6 +121,37 @@ class DeepSeekHarness(unittest.TestCase):
         self.assertNotIn("reads", saved)
         self.assertEqual(saved["discussion"][0]["reads"][0]["tool"], "web_search")
 
+    def test_read_image_sends_multimodal_tool_result(self):
+        self.store.update(self.run["id"], result=dict(operation="answer", text="Done.",
+                                                      changes=[], evidence=[]))
+        (self.store.root / "plots").mkdir()
+        png = b"\x89PNG\r\n\x1a\n" + b"cover plot"
+        (self.store.root / "plots" / "cover.png").write_bytes(png)
+        run = self.store.change(dict(op="start", rev=self.store.state()["rev"], doc=self.doc,
+                                     mode="document", prompt="View cover",
+                                     projectAccess=True), "DeepSeek")["run"]
+        submitted = dict(answer="Saw the plot.", changes=[])
+        client = FakeClient([
+            {"content": "", "tool_calls": [
+                tool_call("img", "read_image", {"path": "plots/cover.png"})]},
+            {"content": "", "tool_calls": [tool_call("done", "submit_result", submitted)]},
+        ])
+        result = deepseek_reply(run, threading.Event(), lambda _: None, self.store, client=client)
+        self.assertEqual(result, submitted)
+        self.assertIn("read_image", {item["function"]["name"] for item in client.sent[0][1]})
+        tool_message = next(m for m in client.sent[1][0] if m["role"] == "tool")
+        self.assertIsInstance(tool_message["content"], list)
+        self.assertEqual(tool_message["content"][0]["type"], "text")
+        self.assertEqual(tool_message["content"][1]["type"], "image_url")
+        url = tool_message["content"][1]["image_url"]["url"]
+        self.assertTrue(url.startswith("data:image/png;base64,"))
+        saved = self.store.state()["runs"][-1]
+        stored = saved["reads"][-1]
+        self.assertEqual(stored["tool"], "read_image")
+        self.assertEqual(stored["result"]["mime"], "image/png")
+        self.assertNotIn("_image", stored["result"])
+        self.assertNotIn("base64", json.dumps(saved["reads"]))
+
     def test_invalid_submit_is_retried(self):
         bad = {"operation": "changes", "text": "missing fields"}
         good = dict(operation="answer", text="An answer.", changes=[], evidence=[])

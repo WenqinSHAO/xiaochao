@@ -196,7 +196,8 @@ Single-text suggestions use this response shape.
 | --- | --- | --- | --- |
 | `manuscript_outline`, `search_manuscript`, `read_passage` | No | No | Read frozen revision, paged/bounded. Complete read blocks become eligible targets. |
 | `read_editorial`, `read_decisions` | No | No | Page larger editorial collections or inspect past choices. Decision reasons remain local. |
-| `mark_edit_scope`, `list_project`, `search_project`, `read_artefact`, `search_artefact`, `read_source` | No | No | Scoped reads; Assistant and inline commands have project navigation tools by default, limited to visible project text formats. |
+| `mark_edit_scope`, `list_project`, `search_project`, `read_artefact`, `search_artefact`, `read_source` | No | No | Scoped reads; Assistant and inline commands have project navigation tools by default, covering visible project text formats and static SVG plots. `search_project` searches text and SVG content only. |
+| `read_image` | No | No | View a project PNG, JPEG, GIF or WebP image; same path permissions; up to 5 MB and four images per turn. The validated image is sent inline to the configured model; the run record and context inspector keep only path, format, size and digest. Use `read_artefact` for SVG plots as XML. |
 | `write_artefact` | No | Create only | Relative path inside project folder; `.md`, `.txt`, `.csv`, `.tsv`, static `.svg`; collision creates numbered copy; at most 20 files per turn; not available in single-block revision requests or proposal follow-ups. |
 | `write_artefact` with `.svg` | No | New validated static image | SVG validation rejects scripts, DTD, external references, animation, images and event attributes. |
 | Codex built-in shell tool | Disabled | Disabled | Read-only sandbox, minimal environment, project directory as cwd. |
