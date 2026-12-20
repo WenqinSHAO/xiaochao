@@ -6,30 +6,9 @@ Folio is a local, single-editor writing workspace. You write in a clean manuscri
 
 ## Writing with Folio
 
-```text
-  Chat-style writing                    Folio
-  ──────────────────                    ─────
-  You ── prompt ──▶ Agent               You write in the manuscript
-    ◀── new draft ──┘                              │
-  Copy, paste, reconcile                           │  @now / @note / Assistant
-    │                                              ▼
-    └── ask again ──▶ Agent              Agent reads a frozen draft + project
-                                         and proposes block changes
-                                                │
-                                                ▼
-                                         Review cards appear on target blocks;
-                                         target blocks lock read-only
-                                                │
-                                                ▼
-                                         Discuss / Accept / Reject per change
-                                         or batch the remaining changes
-                                                │
-                                                ▼
-                                         Revisions + undo/redo + history;
-                                         rejected suggestions stay visible
-```
+![Chat-style tools rewrite the whole draft; Folio works on one precise block while you keep writing](assets/writing-with-folio.svg)
 
-Use `@now` at the start of a paragraph to delegate an immediate task, or `@note` to leave an editorial note for the Assistant later. Assistant handles broader research, review and coordinated edits. Every proposed change needs your explicit approval; nothing is inserted or rewritten automatically.
+A chat-style agent tends to pull the draft into its own context and hand back a full rewrite; over time the agent writes the whole thing. Folio keeps the manuscript in place: ask at the exact paragraph with `@now`, or use Assistant for broader work. The agent proposes changes only for that location, only the proposed block locks for review, and you keep writing everywhere else. Nothing is applied until you **Accept**.
 
 ## Run it
 
