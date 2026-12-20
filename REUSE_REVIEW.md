@@ -1,10 +1,10 @@
-# Folio reuse review
+# Folio dependencies and reuse
 
-Folio keeps a small local stack and adds no upstream application code. An earlier
-source review (12 December 2026) compared six public agent/editor projects; none
-was adopted because their distributed sync, editing frameworks or storage stacks
-would duplicate Folio’s responsibilities. The implementation keeps authorization,
-review and history in Folio regardless of backend.
+Folio keeps a small local stack and adds no upstream application code. Earlier
+project surveys found no candidate worth adopting wholesale: their distributed
+sync, editing frameworks or storage stacks would duplicate Folio’s core
+responsibilities. Authorization, review and history stay in Folio regardless of
+backend.
 
 ## Choices
 

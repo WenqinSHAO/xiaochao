@@ -1,29 +1,26 @@
-# Document operations and agent boundaries
+# Document operations and tool contract
 
-This document defines what the agent may observe, propose and change in the
-manuscript environment. It is the reference for request assembly, response
-schemas, validation, review UI and locks.
+This is the shared contract for what an agent may observe, propose and change in
+Folio. Both the Codex and DeepSeek adapters use the same manuscript rules, tools,
+validation and review state.
 
 ## Principles
 
-1. **Only public manuscript blocks are editable.** Public blocks are nonempty
-   blocks of kind `p`, `h1`, `h2`, `h3`, `h4`, `bullet` or `number`. Notes, empty
-   paragraphs, source files, annotations and SQLite state are not edit targets.
-2. **The agent proposes; the writer decides.** Every document change waits for
-   manual acceptance. There is no automatic insertion or acceptance.
-3. **Targets are resolved against a frozen snapshot.** Numbered targets refer
-   to the run's base revision, not the current editor order. Block IDs bind a
-   proposal to the exact original block.
+1. **Only public blocks are editable.** Public blocks are nonempty `p`, `h1`–`h4`,
+   `bullet` or `number` blocks. Notes, empty paragraphs, source files,
+   annotations and SQLite state are not edit targets.
+2. **The agent proposes; the writer decides.** Every manuscript change waits for
+   manual acceptance. Automatic acceptance is disabled.
+3. **Targets resolve against a frozen snapshot.** Numbered targets refer to the
+   run's base revision; block IDs bind proposals to exact original blocks.
 4. **Operations are explicit and bounded.** There is no whole-document or
-   string-replacement operation. Every change names a block operation, a target
-   block, a resulting kind and one line of text.
-5. **Locks prevent concurrent overlap.** Reading is unrestricted by locks.
-   Early claims reserve intended targets. Ready proposals reserve their actual
-   editing targets and command anchors.
+   string-replacement operation. Each change names an operation, block, kind and
+   one line of text.
+5. **Locks prevent overlapping intent.** Reading is unrestricted. Early scope
+   claims, command anchors and proposed targets reserve exact blocks read-only
+   until resolved.
 
-## Canonical change operation
-
-Every document mutation is a `Change` object:
+## Change operation
 
 ```json
 {
@@ -34,46 +31,34 @@ Every document mutation is a `Change` object:
 }
 ```
 
-| Operation | Meaning | Target | Kind | Text |
-| --- | --- | --- | --- | --- |
-| `insert` | Add a new block after the target anchor. | Anchor block, `"here"` (command anchor), or `0` for start of document in Assistant proposals. | Kind of new block. | Nonempty single line. |
-| `replace` | Replace an existing block in place, preserving its ID. | One complete public block. | Kind of resulting block (usually unchanged). | Nonempty single line. |
-| `delete` | Remove an existing public block. | One complete public block. | Block kind. | Empty string. |
+- `insert` adds a block after its anchor (a complete block, `"here"` for the
+  inline command anchor, or `0` for the start of an Assistant proposal).
+- `replace` changes an existing block in place, preserving its ID; `delete`
+  removes it with empty text.
+- Targets must be complete blocks from supplied input or complete `read_passage`
+  results. Clipped excerpts, search previews and outline entries are read-only.
+- A block may be replaced or deleted once per proposal. Several inserts may share
+  an anchor; they keep proposal order, including when accepted out of order.
+- Replacements with no effective change are dropped; a proposal with no changes is
+  invalid. Text forbids newlines/NUL and may use inline Markdown (`**bold**`,
+  `*italic*`, `~~strike~~`, backtick code, safe links); no raw HTML.
+- At acceptance, targets are rechecked against current state. A conflict affects
+  only that change; independent changes remain usable.
 
-Rules:
+## Result forms
 
-- Targets must be complete blocks from the supplied input or from a complete
-  `read_passage` result. Clipped excerpts, search previews and outline entries
-  are read-only.
-- A block may be replaced or deleted at most once in one proposal. Several
-  `insert` operations may share one anchor; they apply in proposal order.
-- A replace whose resulting kind and text equal the original is dropped as a
-  no-op. A proposal with no effective changes is invalid.
-- Text is a single line: `\r`, `\n` and NUL are rejected. Block kinds come from
-  the flat manuscript schema (`p`, `h1`–`h4`, `bullet`, `number`). Text may
-  use inline Markdown: bold (`**`), italic (`*`), bold italic (`***`),
-  strikethrough (`~~`), inline code (backticks) and safe links
-  (`[label](http(s)://…)`); there is no arbitrary HTML.
-- Changes are validated against the run snapshot. At acceptance, every
-  proposed target is checked again against current state; any stale target
-  rejects the set. The writer chooses a nonempty subset to apply atomically in
-  one revision and one undo step.
+### Inline command results
 
-## Result forms by surface
-
-### Inline commands, editorial notes and command follow-ups
-
-An inline `@now`, source comment, `Propose edit` or command Reply follow-up returns:
-(Legacy queued `@todo` tasks remain readable and appear under To-dos.)
+An `@now`, source comment, `Propose edit` or command Reply returns:
 
 ```json
 {
   "operation": "answer | changes | todo",
-  "text": "<answer, brief note, or deferred task>",
+  "text": "<answer, note or deferred task>",
   "changes": [
     {
       "operation": "insert | replace | delete",
-      "target": "here | <block number as string>",
+      "target": "here | <block number>",
       "kind": "p | h1 | h2 | h3 | h4 | bullet | number",
       "text": "<one line>"
     }
@@ -82,162 +67,100 @@ An inline `@now`, source comment, `Propose edit` or command Reply follow-up retu
 }
 ```
 
-- `answer`: `text` is the reply; `changes` is empty. No document change.
-- `changes`: one or more `Change` objects against the command snapshot.
-  `target` for `insert` is `"here"` (directly after the command note) or a block
-  number string (insert after that block). `replace` and `delete` use a block
-  number string and never `"here"`. `text` may hold a brief note or be empty.
-  A section rewrite, outline or coordinated edit is returned as multiple
-  entries in `changes`.
-- `todo`: only for plain source-linked comments. `text` is a concise task,
-  `changes` is empty; the task is queued with its frozen snapshot and can be
-  launched later.
-- `evidence` lists manuscript block numbers used as sources. It is advisory and
-  must refer to supplied blocks, outline/search results or read passages.
+- `answer`: reply only; no changes.
+- `changes`: one or more changes against the command snapshot. Insert targets are
+  `"here"` or a block number; replace/delete use block numbers. A section rewrite,
+  outline or coordinated edit is returned as multiple entries.
+- `todo`: only for source-linked comments; queues a task with its frozen snapshot.
+  Legacy `@todo` tasks remain readable under To-dos.
+- `evidence` is an advisory list of block numbers the model cites.
 
-Review presentation:
-
-- A proposal containing exactly one paragraph insertion (`kind: "p"`) or a
-  single same-kind replacement is presented in place at its block with
-  **Accept**, **Edit**, **Discuss** and **Reject**, with the original wording,
-  current wording and suggestion.
-- Multi-block proposals, single deletions and kind changes use change cards in
-  the manuscript. Each pending card offers **Discuss**, **Accept** and **Reject**.
-  Accept applies that change as its own revision and undo step; Reject records
-  it without a revision; both release that change's lock. Batch **Apply all
-  remaining** applies all pending changes in one revision and undo step and fails
-  if any pending target conflicts; **Reject all remaining** rejects pending
-  changes. Assistant shows proposal counts in its panel; inline commands expose
-  batch actions beside the cards.
-- Legacy single-operation results (`operation: insert|replace`, `target`,
-  `text`) remain readable by the server for stored runs and compatibility, but
-  the model contract uses `answer | changes | todo`.
-
-### Assistant
-
-One prompt and one send action; there are no user-facing mode buttons or
-context checkboxes.
+### Assistant results
 
 ```json
-{
-  "answer": "<brief answer or research response>",
-  "changes": [Change with integer target]
-}
+{ "answer": "<answer or research response>",
+  "changes": [Change with integer target] }
 ```
 
-- `target` is an integer: `0` inserts at the start; `1..N` inserts after block N
-  or replaces/deletes block N.
-- Zero or more changes may be proposed; the writer decides each pending change
-  individually or batches the remaining pending changes. Empty changes is an
-  answer-only result.
-- Assistant requests include the numbered draft, editorial notes (including
-  `@note`), recent eligible answers and tools for manuscript/project navigation.
-  A selected passage or current paragraph is supplied as highlighted context;
-  it is not the only context and does not restrict tool exploration.
-- Assistant can inspect pending proposals and propose edits to disjoint
-  targets. The response schema remains the same throughout. Assistant cards
-  group by target in manuscript order. Previous and Next skip decided cards.
-  Inline reviews stay at their command.
-- Each card keeps its original index across partial decisions. The agent
-  and user see one-based numbers. The local API and stored decision records
-  use zero-based indices. Each decision records its revision, time and indices.
-  Batch decisions preserve separate notes for each card. Reasons stay local.
-- A legacy single-block revision request remains available to the server API
-  and inline single-block proposals: fixed target, one replacement, no file
-  tools. It is not a separate visible Assistant mode.
+`target` is an integer: `0` inserts at the start; `1..N` inserts after or
+replaces/deletes block N. An empty `changes` array is an answer-only result.
+Pending changes on one target stay one-based in the UI/model view and zero-based
+in the local API and stored decision records.
 
-### Discuss on a pending suggestion
+### Discussion results
 
-Single-text suggestions use this response shape.
+A single-block suggestion follows `{ "answer": "...", "proposal": "..." }`;
+empty `proposal` keeps current wording. Card proposals return
+`{ "answer": "...", "revisions": [{"index": 1, "text": "..."}] }` using one-based
+change indices. A discussion may focus on one pending change; only pending wording
+may change, never target, kind or operation. Deletions cannot have wording
+revised. Discussion turns have no Folio navigation or file tools.
 
-```json
-{ "answer": "<explanation>", "proposal": "<replacement paragraph or empty>" }
-```
+### Review and decisions
 
-- `proposal` empty keeps the current wording; nonempty replaces the suggestion
-  for the same target and operation. No new targets, deletes or extra changes.
-- Card-based proposals use one-based change indices. The following reply
-  changes only the second card. A card discussion may focus on one pending
-  change; only its wording may be revised and other changes stay unchanged.
-
-```json
-{ "answer": "Shortened the second paragraph.", "revisions": [{"index": 2, "text": "Dawn broke."}] }
-```
-
-- An empty revisions array keeps the current proposal. Each index can appear
-  once. A deletion has no editable wording. The agent cannot retarget, change
-  kinds, add operations or write files in a proposal follow-up.
-- Follow-up turns have no Folio navigation or file tools.
+- A single paragraph insertion or same-kind replacement appears in place with
+  **Accept**, **Edit**, **Discuss**, **Reject**.
+- Multi-block proposals, deletions and kind changes use review cards in the
+  manuscript. Each pending card has **Discuss**, **Accept**, **Reject**. Accept
+  applies that change as its own revision and undo step; Reject records it with no
+  revision; either releases that change's lock.
+- Batch **Apply all remaining** applies pending changes in one revision and undo
+  step (failing if any pending target conflicts); **Reject all remaining** rejects
+  pending changes. Assistant shows counts and batch actions in its panel; inline
+  reviews keep controls at the command.
+- A request closes as `accepted` (all accepted), `rejected` (none accepted) or
+  `adjusted` (mixed). Reasoning notes are stored per card or batch; decision
+  reasons stay local.
+- Legacy single-operation results remain readable for stored runs and API
+  compatibility.
 
 ## Scope signals, locks and concurrency
 
-- `mark_edit_scope(blocks)` replaces the current claim with complete supplied
-  block numbers. An empty array releases it. Invalid or overlapping claims
-  leave the previous claim intact. Reading or selecting a block takes no lock.
-- A ready result replaces the early claim with its actual edit targets.
-  Inline command anchors remain protected. A legacy fixed revision locks
-  its explicit target immediately.
-- The editor refuses changes to locked content, marks and identity. If the
-  writer typed before observing a new claim, their save takes precedence
-  and a stale proposal becomes a conflict.
-- Accepting or rejecting one change releases that change's lock immediately;
-  remaining pending changes stay locked. When no pending changes remain, the
-  request closes as `accepted` (all accepted), `rejected` (none accepted) or
-  `adjusted` (mixed). Stopping, failing or interrupting releases all locks.
-  Stopping discussion leaves the original proposal available for review.
-- One agent turn runs at a time. Independent pending reviews can coexist.
-  The agent can read all locked passages and propose disjoint edits.
-- Locks cover exact marked/proposed blocks. A heading lock does not implicitly
-  lock its section body.
+- `mark_edit_scope(blocks)` replaces a turn's claimed targets with complete
+  supplied block numbers; `[]` releases them. Invalid/overlapping claims leave the
+  previous claim intact. Reading or selecting takes no lock.
+- Ready proposals lock their actual targets and inline command anchors. Each
+  change owns its lock; resolving one releases only that change. One turn runs at
+  a time, but pending reviews do not occupy the turn, and disjoint proposals can
+  coexist. A document-wide Assistant request can proceed only on unlocked targets.
+- Locks cover exact blocks: a heading lock does not lock its section body.
+- The editor and server reject edits to locked blocks. Typing started before a
+  lock arrived may be saved; the stale change becomes a conflict.
 
-## Tools and non-document operations
+## Shared tools
 
-| Capability | May change manuscript? | May change project files? | Notes |
-| --- | --- | --- | --- |
-| `manuscript_outline`, `search_manuscript`, `read_passage` | No | No | Read frozen revision, paged/bounded. Complete read blocks become eligible targets. |
-| `read_editorial`, `read_decisions` | No | No | Page larger editorial collections or inspect past choices. Decision reasons remain local. |
-| `mark_edit_scope`, `list_project`, `search_project`, `read_artefact`, `search_artefact`, `read_source` | No | No | Scoped reads; Assistant and inline commands have project navigation tools by default, covering visible project text formats and static SVG plots. `search_project` searches text and SVG content only. |
-| `read_image` | No | No | View a project PNG, JPEG, GIF or WebP image; same path permissions; up to 5 MB and four images per turn. The validated image is sent inline to the configured model; the run record and context inspector keep only path, format, size and digest. Use `read_artefact` for SVG plots as XML. |
-| `write_artefact` | No | Create only | Relative path inside project folder; `.md`, `.txt`, `.csv`, `.tsv`, static `.svg`; collision creates numbered copy; at most 20 files per turn; not available in single-block revision requests or proposal follow-ups. |
-| `write_artefact` with `.svg` | No | New validated static image | SVG validation rejects scripts, DTD, external references, animation, images and event attributes. |
-| Codex built-in shell tool | Disabled | Disabled | Read-only sandbox, minimal environment, project directory as cwd. |
-| DeepSeek backend | Disabled | Disabled | Thin Chat Completions tool loop; no shell tool, only scoped Folio tools, optional Search/Fetch web tools and `submit_result`. |
-| Native web search | No | No | Follows local Codex configuration; status reports reported activity; private draft text excluded from queries by instruction. |
-| Approval requests | Escalation only | Escalation only | Commands, file changes and extra permissions pause the turn and are proxied to the writer for explicit Approve/Deny. |
-| `web_search`, `web_fetch` (DeepSeek thin harness) | No | No | Optional read-only external calls to DeepSeek Search/Fetch tool APIs; results clipped and recorded in View context; disable with `DEEPSEEK_WEB_TOOLS=0`. |
-| `submit_result` (DeepSeek thin harness) | Proposal only | No | Final structured result tool; arguments are validated against the same mode schema before normal store acceptance/validation. |
-| Provider/model replies | No direct write | No direct write | Only validated proposals and explicit create-only artefact calls affect local state. |
+| Tool(s) | Effect | Boundaries |
+| --- | --- | --- |
+| `manuscript_outline`, `search_manuscript`, `read_passage` | Read frozen manuscript | Bounded/paged; complete read blocks become edit targets. |
+| `read_editorial`, `read_decisions` | Read larger editorial collections or past decision summaries | Reasons remain local; conflicts/reversals distinguished. |
+| `mark_edit_scope` | Set/replace editing locks | Advisory scope; grants no edit rights. |
+| `list_project`, `search_project`, `read_artefact`, `search_artefact`, `read_source` | Read project text/SVG, citations and source excerpts | Scoped by project access or named/suggested path; digests flag changes; annotations stripped. |
+| `read_image` | View project PNG/JPEG/GIF/WebP | Same path permissions; ≤5 MB, ≤4 per turn; sends validated image inline to the model; history stores metadata only. SVG plots are read as XML via `read_artefact`. |
+| `write_artefact` | Create a project file | Create-only inside the project root; `.md`, `.txt`, `.csv`, `.tsv`, static `.svg`; numbered copy on collision; ≤20 files/turn; unavailable to single-block revisions/follow-ups. |
+| DeepSeek `web_search`, `web_fetch` | Read external web/search results | DeepSeek Search/Fetch APIs; clipped and recorded in View context; disable with `DEEPSEEK_WEB_TOOLS=0`. |
+| DeepSeek `submit_result` | Submit final structured result | Validated against the same mode schema before normal store validation. |
+| Codex native web search | Read external web results | Follows local Codex configuration; reported activity recorded. |
+| Codex shell / commands | Disabled by default | Built-in shell disabled, read-only sandbox; approval requests pause the turn and proxy to the writer. |
+| Provider/model replies | No direct write | Only validated proposals and explicit create-only `write_artefact` calls change local state. |
 
-Only Folio writes manuscript revisions to SQLite, and only after acceptance.
-Agent-created files always stay under the active project root. Agent replies,
-code blocks and conversation text never create files or manuscript changes.
+Only Folio writes manuscript revisions, and only after review. Agent-created files
+stay under the active project root.
 
-## Same-turn reads, evidence and limits
+## Reads, evidence, failures and reversals
 
-- A turn may make multiple tool calls. Reads target the run's frozen snapshot;
-  each call has its own page bound. No cumulative local read count or character
-  cap applies, but turn time (30 minutes) and inactivity (5 minutes) limits do.
-- `evidence` records block numbers the model cites. It is not verified
-  attention. Tools record actual arguments/results separately in **View
-  context**.
-- A changed project-file digest on a later read is flagged; annotations are
-  stripped from source text before model input.
-
-## Failure and conflict rules
-
-- Unknown targets, partial targets, invalid kinds, newlines, duplicate
-  replace/delete targets, empty proposals and locked overlaps fail closed.
-- A replacement accepted from the same proposal becomes the expected anchor
-  for a pending insertion. A deletion records the preceding block or start
-  of the draft. Adjacent deletions can share a gap. Original block order,
-  then proposal order, determines placement. The server returns the exact
-  committed operations to the editor without changing the frozen proposal.
-- An independent change to a target or loss of the saved gap produces
-  **Target changed** for that change. Other pending cards remain usable.
-- Rejection produces no manuscript revision and keeps the proposal record in
-  history so the agent's rejected suggestions remain visible.
-- Undo and redo leave decided cards closed. The editor supplies the request ID
-  and acceptance revision. The server verifies the entire change or batch
-  before recording a reversal and allowing it through a sibling lock.
-  Other requests keep their locks. An undone change is excluded from the
-  applied count in History, the Assistant summary and agent context.
+- A turn may make multiple bounded tool calls on the frozen revision; no
+  cumulative local read count applies, but 5-minute inactivity and 30-minute turn
+  limits do. `evidence` cites blocks; it is not verified attention. Actual tool
+  arguments/results appear in **View context**.
+- Invalid targets, kinds, newlines, duplicate replace/delete targets, empty
+  proposals and locked overlaps fail closed.
+- Pending inserts follow an applied sibling replacement or recorded deletion gap;
+  original block order then proposal order determines placement. The server
+  returns exact committed operations for editor replay without changing the
+  frozen proposal.
+- Rejection creates no revision and keeps the suggestion visible in history.
+- Undo/redo affect document text only. They carry request ID and acceptance
+  revision; the server verifies the exact change or whole batch before recording
+  a reversal or allowing it through a sibling lock. Decided cards stay closed.
+  Other requests keep their locks. Undone changes are excluded from applied counts
+  in History, Assistant context and summaries.

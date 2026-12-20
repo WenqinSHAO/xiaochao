@@ -1,85 +1,63 @@
-# Folio · build brief
+# Folio · intentions and philosophy
 
-Folio is a local, single-editor writing workspace powered by a live agent backend
-(Codex App Server or the in-process DeepSeek thin harness). See [README.md](README.md)
-for usage, [DOCUMENT_OPERATIONS.md](DOCUMENT_OPERATIONS.md) for the agent operation
-contract, [ARCHITECTURE_REVIEW.md](ARCHITECTURE_REVIEW.md) for design decisions and
-[NEXT_SESSION.md](NEXT_SESSION.md) for the current handoff.
+Folio is a local, single-editor manuscript workspace with an AI collaborator inside
+it. The product is not "chat that writes for you"; it is a writing surface where
+an agent can do real work while the writer keeps ownership of every change.
 
-## Product goals
+## Why Folio exists
 
-- **Write in the manuscript.** Block-level `@now` commands delegate immediate work;
-  `@note` leaves an editorial note without calling the agent. Answers, proposals and
-  decisions stay inline with their command, with resolved commands compacted into one
-  expandable line.
-- **Plan in Assistant.** One prompt and one send action handles background research,
-  answers and coordinated edits across the whole draft. The draft, editorial notes,
-  project-file tools and a highlighted selection are available without mode switches.
-  Pending proposals remain available for discussion. The agent can propose
-  changes to other blocks. Locked passages remain readable as context.
-- **Browse project files in Artefacts.** Import or watch project files, link selected
-  evidence to manuscript notes and preserve the source body with portable annotations.
-  Only explicit file creation produces an agent artefact; chat replies stay in chat.
-- **Review before apply.** The agent proposes explicit block operations. Every change
-  requires manual acceptance; automatic acceptance is disabled.
-- **Preserve decisions.** Keep the original suggestion, discussion, accepted wording
-  or selected changes, optional reason, undo/redo outcomes and grouped typing history.
-- **Local-first integrity.** The editor works offline. SQLite stores manuscript,
-  revisions, requests, locks and sources locally. Exports contain only public text.
+Most AI writing tools separate the draft from the conversation. The agent returns
+prose you must copy, reconcile and re-prompt; the manuscript, the conversation and
+your last edit drift apart. Folio keeps one source of truth—the manuscript—and
+treats agent output as concrete proposals attached to it.
 
-## Interaction and editing model
+## Principles
 
-- Public blocks are `p`, `h1`–`h4`, `bullet` and `number`. Notes are editorial blocks.
-- Inline Markdown formatting is supported through the toolbar and shortcuts: bold,
-  italic, strikethrough, inline code and safe links.
-- Inline commands: `@now` runs now; `@note` stores an editorial note. Legacy `@todo`
+1. **Own your writing.** The writer holds final authority. The agent proposes;
+   the writer decides. Every manuscript change waits for manual acceptance, and
+   automatic insertion or acceptance does not exist.
+2. **Review in place.** Proposals refer to complete manuscript blocks at a frozen
+   revision. Review cards sit on or near their targets with the before/after
+   wording, so judgment happens in context instead of in a chat panel.
+3. **Small, explicit operations.** There is no whole-document rewrite or
+   string-replacement shortcut. Changes are insert, replace or delete of one
+   block, with a known kind and one line of text.
+4. **Fine-grained control.** A multi-block proposal is a set of individually
+   addressable changes. Each change can be discussed, accepted or rejected on its
+   own, or the remaining changes can be applied or rejected as a batch. Each
+   decision is its own revision and undo step; a batch is one revision and one
+   undo step.
+5. **Locks protect intent, not the whole draft.** Proposed blocks are read-only
+   until their changes are resolved. Unrelated writing and disjoint proposals
+   remain possible. A conflict affects only the change whose target changed.
+6. **Context is not permission.** Selected text, editorial notes and a numbered
+   draft help the agent understand the task, but the agent navigates with scoped
+   tools. Reading or selecting never grants edit rights; the server validates
+   every target and operation.
+7. **Conversation stays conversation.** Answers stay in chat; inline replies stay
+   with their command. Files are created only when explicitly requested, inside
+   the project folder, and never overwrite existing files.
+8. **Local-first and portable.** The editor works offline. Revisions, decisions,
+   context records and project files live locally in SQLite and ordinary files.
+   Exports contain only public manuscript text and pictures.
+
+## Surfaces
+
+- **Manuscript**: paragraphs, headings 1–4, lists, inline Markdown formatting,
+  pictures, undo/redo and history.
+- **Inline commands**: `@now` delegates immediate work at a command position;
+  `@note` leaves an editorial note for later Assistant context. Legacy `@todo`
   tasks remain readable under To-dos.
-- Assistant: single prompt, single send, no user-facing mode or context checkboxes.
-- Selected text/current paragraph is highlighted context, not the only context and not
-  an edit restriction; the agent can inspect the draft and project files with tools.
-- The agent claims intended edit targets early and can revise that set. A ready
-  proposal locks its actual targets. Unrelated writing continues during review.
-- Both inline commands and Assistant can propose multiple changes. Each change
-  has pending, accepted or rejected state, its own lock and review card in the
-  manuscript. Assistant groups cards at each target and offers navigation
-  between pending changes. Inline reviews stay at the command. Both support
-  batch decisions.
-- One agent turn runs at a time; pending review does not occupy the turn.
+- **Assistant**: one prompt, one send action. It researches, answers, discusses
+  pending work and proposes coordinated changes across the draft. Pending cards
+  appear in the manuscript; the Assistant panel shows counts and batch actions.
+- **Artefacts**: project text and SVG plots, imported references, assigned
+  excerpts, portable annotations, and pictures shown in place in the manuscript.
+- **Projects and history**: isolated project folders, Markdown/HTML export,
+  grouped typing history, decision notes and verified undo/redo provenance.
 
-## Integrity invariants
+## Deliberately out of scope
 
-- Questions grant zero manuscript writes. Proposals name complete snapshot blocks and
-  valid operations; invalid, partial or stale targets fail closed.
-- Acceptance rechecks targets atomically against current state, preserves unrelated
-  edits and applies each accepted change or batch of remaining changes in one
-  revision and one undo step. The final pending change on a block releases its lock.
-  Insertions follow sibling replacements or a known deletion gap in proposal order.
-- An independently changed or deleted target produces **Target changed** for that change only;
-  unaffected changes remain usable. Rejection creates no manuscript revision and
-  remains in history.
-- History records revisions, requests, alternatives, decisions, reasons and reversals.
-  Undo and redo identify one accepted card or batch by request, revision and
-  verified text changes. Decided cards stay closed. Reasons stay local.
-- Exports omit notes, pending suggestions, conversation, history and internal paths;
-  HTML sanitizes/escapes content and embeds validated pictures; Markdown keeps
-  project-relative picture references and inline Markdown.
-- Agent-created files stay inside the project folder, use validated types, and are
-  create-only (numbered copy on collision). The test adapter is visibly labelled and
-  makes no model calls.
-
-## Remaining scope
-
-Arbitrary text-span edits, manual panel resizing, a separate reader preview, named
-checkpoints, history management controls and remote page capture remain deferred.
-No automated learning or external telemetry is implemented.
-
-## Regression checks
-
-| Exercise | Expected result |
-| --- | --- |
-| Enter `@note` and `@now` commands while writing. | Notes persist without agent calls and appear in later Assistant context; immediate tasks run one at a time. |
-| Format text and headings, undo/redo, reopen. | Headings 1–4 and inline Markdown persist and render correctly in both exports. |
-| Ask Assistant for an outline while notes exist and proposals are pending. | Assistant can discuss pending proposals and propose a disjoint outline. Decide changes individually or apply remaining changes in one undo step. |
-| Type while a proposal arrives or acceptance is saving. | Earlier typing survives the lock. After reload, accepted wording and unrelated typing both remain. |
-| Edit or delete a locked block. | Edit is refused; proposal remains reviewable. |
-| Import a picture and export both formats. | HTML embeds the image; Markdown keeps a relative reference; editorial content is omitted. |
+No automated learning, telemetry or background model calls. Arbitrary text-span
+edits, manual panel resizing, a separate reader preview, named checkpoints,
+history-cleaning controls and remote page capture remain deferred.

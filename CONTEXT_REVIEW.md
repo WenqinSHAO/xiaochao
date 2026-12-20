@@ -1,63 +1,78 @@
-# How Folio assembles context
+# Context and backend harnesses
 
-## Current behavior · 20 December 2026
+## Frozen snapshot and packing
 
-[Context assembly](folio/context.py) and [the store](folio/store.py) build the
-model input from the saved revision. Block IDs stay local; numbered references
-resolve against that revision.
+[Context](folio/context.py) and [the store](folio/store.py) build model input from
+the saved revision. Block IDs stay local; one-based manuscript numbers resolve
+against that revision.
 
-### Inline commands and Assistant
+1. **Number public blocks.** Count nonempty paragraphs, headings h1–h4 and list
+   items from 1; skip notes and blank lines. Include command position `here`,
+   preceding/total counts, section heading path and first H1 where relevant.
+2. **Fit the draft.** Inline a numbered draft when blocks plus JSON fit 12,000
+   characters. Otherwise include a sampled outline (up to 16 headings), passages
+   around the command, heading path, title, nearby blocks, up to three wording
+   matches and the opening as space allows. Clipped blocks carry offset/length
+   and are read-only.
+3. **Let the agent navigate.** On partial drafts it can page headings, search
+   literal text and read passages with continuation offsets (up to 20 previews
+   per search/outline page). Only complete supplied blocks or complete
+   `read_passage` blocks become edit targets.
+4. **Assistant context.** The numbered draft, editorial notes (`@note` and legacy
+   tasks) with positions/statuses, up to three recent eligible answered exchanges
+   (instruction capped at 1,000 characters, answer at 3,000), optional highlighted
+   selection/current paragraph, and tools for manuscript and project navigation.
+   Selection is context, not a target or a restriction on tool exploration.
+   Locked blocks remain readable; the agent sees numbered locks and pending
+   proposals and may propose edits to unlocked blocks.
+5. **Large collections.** When editorial notes or pending proposals exceed 4,000
+   JSON characters, the initial context carries counts and `read_editorial` pages
+   the frozen collection. `read_decisions` pages earlier decision summaries,
+   distinguishing conflicts, reversals and applied/rejected/undone counts without
+   private reasons.
+6. **Follow-ups.** Command Reply uses a fresh snapshot and recent exchanges.
+   Discuss uses the original request, target/change, current wording, attached
+   excerpts and up to four previous follow-ups, with no Folio tools.
 
-1. **Number the public manuscript.** Count nonempty publication blocks
-   (paragraphs, headings h1–h4, list items) from 1. Preserve kind and text; skip
-   notes and blank lines. Include the command `here` marker, preceding/total
-   counts, section heading path and first H1 when present.
-2. **Fit the draft.** Send the full numbered draft when blocks plus JSON fit
-   12,000 characters. Otherwise include a sampled outline (up to 16 headings),
-   passages on both sides of the command, heading path, title, nearby blocks, up
-   to three wording matches and the opening as space allows. Clipped blocks carry
-   offset/length and are read-only.
-3. **Let the agent look further.** On partial drafts it can page headings,
-   search literal text and read passages with continuation offsets. Search and
-   outline return up to 20 previews per page. Only complete supplied blocks or
-   complete `read_passage` blocks are valid edit targets. Responses are bounded;
-   turns stop after 30 minutes or 5 minutes of inactivity.
-4. **Keep review scope explicit.** Inline commands can answer or propose one or
-   more changes, including a section rewrite. Assistant uses the same packing
-   without a command marker and always has manuscript navigation tools.
+## Codex backend
 
-### Assistant context
+The adapter opens an ephemeral App Server thread per turn with the prepared
+developer instructions, user input, output schema and dynamic tools. It uses a
+read-only sandbox, disables the built-in shell and proxies approval requests to
+the writer. Codex supplies its own runtime context and reports tool reads,
+web searches and final structured output. See [agent.py](folio/agent.py).
 
-- The numbered draft, editorial notes (including `@note`) with positions,
-  statuses and deferred task text, and up to three recent eligible answered
-  exchanges (instruction capped at 1,000 characters, answer at 3,000).
-- Project-file navigation tools and an optional highlighted selection/current
-  paragraph. The selection is context, not an edit target and not a restriction
-  on tool exploration.
-- For long drafts, the selected block anchors the excerpt when available.
-  Locked blocks remain readable. The agent sees numbered locks and pending
-  proposals and can propose changes elsewhere.
-- When notes or pending proposals exceed 4,000 JSON characters per collection,
-  the initial request contains a count. `read_editorial` pages that frozen
-  collection. `read_decisions` returns up to five earlier decision summaries
-  per page. Pending proposals distinguish conflicts and reversals. Decision
-  summaries count applied, rejected and undone cards separately. Neither
-  includes the writer’s private reasons.
-- A source reference includes selected text and table headers when available;
-  the agent can inspect its saved surroundings with `read_source`.
+## DeepSeek thin harness
 
-### Other follow-ups
+[deepseek.py](folio/deepseek.py) runs the same turn contract in-process:
 
-- **Reply** on an inline answer uses a fresh snapshot and up to three earlier
-  exchanges on that command.
-- **Discuss** on any pending proposal uses a focused follow-up
-  (original request, operation, base text, current suggestion, linked excerpts
-  and up to four previous follow-ups) with no Folio tools.
+- **Prompting**: system instructions (Folio context plus tool-use rules) and the
+  user input from `modelContext`; OpenAI-compatible tool schemas are generated
+  from the shared readers, `write_artefact`, optional `web_search`/`web_fetch`
+  and the final `submit_result` schema.
+- **Loop**: streaming `/chat/completions` SSE; accumulate text and streamed tool
+  calls; execute scoped tools; append tool results; repeat up to 12 model steps.
+  Images from `read_image` become `tool` content parts with a text metadata block
+  and an inline `image_url`; other tool results are compact JSON/text. Tool
+  failures are recorded and returned as text so the model can recover.
+- **Completion**: the turn normally ends through `submit_result`, validated
+  against the same output schema as Codex. An invalid submission returns an
+  error tool result for the model to retry; a plain-text reply gets one nudge to
+  call `submit_result`, then falls back to an answer-only result. Search/Fetch
+  results and image metadata are clipped/bounded before entering model context.
+- **Limits**: 5 minutes without activity or 30 minutes total interrupts the turn.
+  The harness has no shell tool and uses only the shared Folio tools plus the
+  optional DeepSeek Search/Fetch APIs. `DEEPSEEK_WEB_TOOLS=0` disables web tools.
+- **Recording**: `modelContext` (instructions, input, schema and tools), model
+  name, tool reads/failures, web activity and commentary updates are recorded for
+  inspection. `submit_result` is validated by the store before any review state
+  is created.
 
-### Inspecting the result
+## Inspecting context
 
-[The inspector](web/context.ts) shows supplied inline passages, the command
-position, gaps, clipped text, highlighted selection, shared notes and later
-tool reads. Raw request details include the exact user JSON, instructions and
-response schema. Live requests also show the tool schemas supplied by Folio. Records show what Folio supplied and tools returned; they cannot
+[The inspector](web/context.ts) shows supplied inline passages, command position,
+gaps, clipped text, highlighted selection, shared notes, and later tool reads.
+Raw request details show the exact user JSON, developer instructions, response
+schema and offered tools. Read entries record what Folio supplied and what tools
+returned; image reads retain metadata, not image bytes. These records cannot
 prove what the model attended to.
