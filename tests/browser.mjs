@@ -93,6 +93,13 @@ const b = ".ProseMirror [data-kind=p] >> nth=1";
 try {
   await start();
   await shot("desktop");
+  assert.deepEqual(
+    await page.locator(".ProseMirror > [data-block-number]").evaluateAll((items) =>
+      items.map((item) => item.getAttribute("data-block-number")),
+    ),
+    ["1", "2", "3", "4", "5", "6"],
+  );
+  assert.equal(await page.locator('.ProseMirror > [data-kind="note"][data-block-number]').count(), 0);
   const original = await state();
   const target = '[data-id="' + original.doc[1].id + '"]';
   await ask(a, true);

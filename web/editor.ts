@@ -498,11 +498,15 @@ export function editor(
           );
         }
       }
-      let number = 0;
+      let number = 0, blockNumber = 0;
       s.doc.forEach((b, pos) => {
-        if (b.attrs.kind === "number") {
-          deco.push(Decoration.node(pos, pos + b.nodeSize, { "data-number": String(++number) }));
-        } else number = 0;
+        const attrs: Record<string, string> = {};
+        if (b.attrs.kind === "number") attrs["data-number"] = String(++number);
+        else number = 0;
+        if (b.attrs.kind !== "note" && b.textContent.trim())
+          attrs["data-block-number"] = String(++blockNumber);
+        if (Object.keys(attrs).length)
+          deco.push(Decoration.node(pos, pos + b.nodeSize, attrs));
       });
       if (
         s.doc.childCount === 1 &&

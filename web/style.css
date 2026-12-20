@@ -271,15 +271,33 @@ select {
   padding-left: 1.65em;
   margin-bottom: 0.3em;
 }
-.ProseMirror [data-kind="bullet"]::before,
-.ProseMirror [data-kind="number"]::before {
+.ProseMirror [data-kind="bullet"]::after,
+.ProseMirror [data-kind="number"]::after {
   position: absolute;
   left: 0.3em;
   content: "•";
 }
 
-.ProseMirror [data-kind="number"]::before {
+.ProseMirror [data-kind="number"]::after {
   content: attr(data-number) ".";
+}
+
+.ProseMirror > [data-block-number]::before {
+  content: attr(data-block-number);
+  position: absolute;
+  left: -32px;
+  top: 0.42em;
+  width: 24px;
+  text-align: right;
+  font:
+    500 11px/1.2 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  font-variant-numeric: tabular-nums;
+  color: #b6b0a3;
+  user-select: none;
+  pointer-events: none;
 }
 
 .ProseMirror .empty::after {
@@ -525,6 +543,11 @@ del {
 }
 .review .label {
   color: var(--rust);
+}
+@container (max-width: 760px) {
+  .ProseMirror > [data-block-number]::before {
+    display: none;
+  }
 }
 @container (max-width: 720px) {
   .ProseMirror {
