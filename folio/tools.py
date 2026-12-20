@@ -40,11 +40,20 @@ def readers(run):
         return []
     specs = []
     if run["mode"] in ("command", "document"):
-        mark = tool("mark_edit_scope", "Highlight intended edit targets in the editor. Advisory only.", blocks="array")
+        mark = tool("mark_edit_scope", "Replace your editing locks with these complete numbered blocks. "
+                    "Pass [] to release them. Reading needs no lock.", blocks="array")
         mark["inputSchema"]["properties"]["blocks"]["items"] = {"type": "integer"}
         specs.append(mark)
     if run.get("document") or run["context"].get("coverage") == "partial":
         specs.extend(MANUSCRIPT)
+    if run.get("editorial"):
+        specs.append(tool("read_editorial", "Read a saved collection (editorialNotes or pendingProposals) "
+                          "as JSON, starting at character offset 0. Continue at nextOffset.",
+                          collection="string", offset="integer"))
+    if run.get("notes") and run["mode"] == "document":
+        specs.append(tool("read_decisions", "Inspect earlier proposal decisions, newest requests first. "
+                          "Start at 0. Follow next for more. Excludes private decision reasons.",
+                          start="integer"))
     if run.get("sources"):
         specs.append(SOURCE)
     if run.get("projectAccess"):
@@ -141,6 +150,14 @@ def read(run, name, args, doc, db, root):
                 raise ValueError
         elif not isinstance(value, str) or not value.strip() or len(value) > (500 if key == "path" else 120):
             raise ValueError
+    if name == "read_editorial":
+        from .context import compact
+        if args["collection"] not in run["editorial"]:
+            raise ValueError
+        return excerpt(compact(run["editorial"][args["collection"]]), args["offset"])
+    if name == "read_decisions":
+        from .store import decision_page
+        return decision_page(db, args["start"])
     if name == "read_source":
         if not 1 <= args["source"] <= len(run["sources"]):
             raise ValueError

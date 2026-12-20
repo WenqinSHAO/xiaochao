@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from folio.deepseek import DeepSeekClient, deepseek_reply, web_enabled
+from folio.agent import Agent
 from folio.store import Store
 
 
@@ -90,6 +91,35 @@ class DeepSeekHarness(unittest.TestCase):
         self.assertEqual([r["tool"] for r in saved["reads"]], ["web_search", "web_fetch"])
         self.assertEqual(saved["webSearches"][0]["query"], "ferry timetable")
         self.assertEqual(saved["activity"], "web")
+
+    def test_preview_matches_dispatched_context_and_discussion_is_separate(self):
+        agent = Agent(self.store, backend="deepseek")
+        key = self.run["id"]
+        preview = agent.preview(self.run)
+        reply = dict(operation="changes", text="Both paragraphs.", evidence=[], changes=[
+            dict(operation="replace", kind="p", target=str(n), text=f"Version {n}.") for n in (1, 2)])
+        client = FakeClient([{"tool_calls": [tool_call("call", "submit_result", reply)]}])
+        result = deepseek_reply(self.run, threading.Event(),
+                                lambda meta: self.store.update(key, metadata=meta), self.store, client=client)
+        self.store.update(key, result=result)
+        saved = self.store.state()["runs"][0]
+        self.assertEqual(saved["modelContext"], preview)
+        self.assertEqual(preview["developerInstructions"], client.sent[0][0][0]["content"])
+        self.assertEqual(preview["tools"], client.sent[0][1])
+        turn = self.store.change(dict(op="feedback", id=key, prompt="Check this", doc=self.doc,
+                                      rev=self.store.state()["rev"]), agent.name)["run"]
+        self.assertNotIn("write_artefact", [t["function"]["name"] for t in agent.preview(turn)["tools"]])
+        client = FakeClient([
+            {"tool_calls": [tool_call("web", "web_search", {"query": "boats", "count": 1})]},
+            {"tool_calls": [tool_call("answer", "submit_result", {"answer": "Checked.", "revisions": []})]}
+        ])
+        token = turn["reviewing"]
+        result = deepseek_reply(turn, threading.Event(), lambda meta: self.store.update(
+            key, metadata=meta, feedback=token), self.store, client=client)
+        self.store.update(key, result=result, feedback=token)
+        saved = self.store.state()["runs"][0]
+        self.assertNotIn("reads", saved)
+        self.assertEqual(saved["discussion"][0]["reads"][0]["tool"], "web_search")
 
     def test_invalid_submit_is_retried(self):
         bad = {"operation": "changes", "text": "missing fields"}

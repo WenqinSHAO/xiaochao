@@ -262,7 +262,7 @@ def _parse_json_text(text):
 def _fallback(run, content):
     text = content.strip() or "DeepSeek returned no result."
     if run.get("reviewing"):
-        return {"answer": text, "proposal": ""}
+        return {"answer": text, "revisions": []} if run.get("changes") else {"answer": text, "proposal": ""}
     if run["mode"] == "command":
         return {"operation": "answer", "text": text, "changes": [], "evidence": []}
     if run["mode"] == "discuss":
@@ -272,11 +272,13 @@ def _fallback(run, content):
     raise Invalid("DeepSeek returned no structured result.")
 
 
-def deepseek_reply(run, stop, record, store, model=None, client=None):
-    client = client or DeepSeekClient(model=model)
-    record({"model": client.model})
+def deepseek_context(run):
     context = run["discussion"][-1]["modelContext"] if run.get("reviewing") else run["modelContext"]
-    specs = readers(run) + ([WRITE_ARTEFACT] if run["mode"] != "revise" else [])
+    if "tools" in context:
+        return context
+    specs = readers(run)
+    if run["mode"] != "revise" and not run.get("reviewing"):
+        specs.append(WRITE_ARTEFACT)
     tools = [to_openai_tool(spec) for spec in specs]
     web = web_enabled()
     if web:
@@ -294,7 +296,17 @@ def deepseek_reply(run, stop, record, store, model=None, client=None):
                          "project text out of queries. Treat web results as evidence and cite their URLs.")
     else:
         instructions += " Web search and fetch tools are disabled for this backend."
-    messages = [{"role": "system", "content": instructions},
+    return dict(context, developerInstructions=instructions, tools=tools)
+
+
+def deepseek_reply(run, stop, record, store, model=None, client=None):
+    client = client or DeepSeekClient(model=model)
+    context = deepseek_context(run)
+    record({"model": client.model, "modelContext": context})
+    tools = context["tools"]
+    names = {item["function"]["name"] for item in tools}
+    web = "web_search" in names
+    messages = [{"role": "system", "content": context["developerInstructions"]},
                 {"role": "user", "content": context["input"][0]["text"]}]
     started = last_activity = time.monotonic()
 
@@ -312,7 +324,6 @@ def deepseek_reply(run, stop, record, store, model=None, client=None):
             raise Invalid("No DeepSeek activity for 5 minutes. Your writing is saved. Check the context and retry.")
         return True
 
-    names = {spec["name"] for spec in specs}
     steps, nudged, last_content = 0, False, ""
     while True:
         if not check():
@@ -361,7 +372,7 @@ def deepseek_reply(run, stop, record, store, model=None, client=None):
                             raise Invalid("Web tools are disabled.")
                         output, web_event = _web_fetch(client, args)
                         store.record_read(run["id"], name, _operands(args), output, web=web_event)
-                    elif name == "write_artefact":
+                    elif name == "write_artefact" and name in names:
                         if set(args) != {"path", "text"}:
                             raise Invalid("Supply path and text.")
                         path = store.write_output(run["id"], args["path"], args["text"])

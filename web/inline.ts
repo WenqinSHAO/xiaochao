@@ -48,13 +48,27 @@ function parse(text: string, active: Marks): InlineToken[] {
       continue;
     }
     if (char === "`") {
-      const end = text.indexOf("`", i + 1);
-      if (end > i) {
-        flush();
-        tokens.push({ text: text.slice(i + 1, end), ...active, code: true });
-        i = end + 1;
-        continue;
+      let start = i + 1;
+      while (text[start] === "`") start++;
+      const width = start - i;
+      let end = text.indexOf("`", start);
+      while (end >= 0) {
+        let next = end + 1;
+        while (text[next] === "`") next++;
+        if (next - end === width) break;
+        end = text.indexOf("`", next);
       }
+      if (end > start) {
+        flush();
+        const code = text.slice(start, end);
+        const padded = code.startsWith(" ") && code.endsWith(" ") && code.trim();
+        tokens.push({ text: padded ? code.slice(1, -1) : code, ...active, code: true });
+        i = end + width;
+      } else {
+        buffer += text.slice(i, start);
+        i = start;
+      }
+      continue;
     }
     if (char === "*") {
       let run = 1;
@@ -132,7 +146,8 @@ function parse(text: string, active: Marks): InlineToken[] {
 }
 
 export function parseInline(text: string) {
-  return parse(text, {});
+  const tokens = parse(text, {});
+  return text && !tokens.length ? [{ text }] : tokens;
 }
 
 function escapeText(text: string) {
@@ -142,7 +157,8 @@ function escapeText(text: string) {
 function codeSpan(text: string) {
   const runs = text.match(/`+/g) || [];
   const ticks = "`".repeat(Math.max(0, ...runs.map((run) => run.length)) + 1);
-  const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
+  const pad = text.startsWith("`") || text.endsWith("`") ||
+    (text.startsWith(" ") && text.endsWith(" ") && text.trim()) ? " " : "";
   return ticks + pad + text + pad + ticks;
 }
 

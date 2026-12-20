@@ -1,6 +1,7 @@
 import { Schema, Node, Fragment, Slice, Mark } from "prosemirror-model";
 import { EditorState, Plugin, Transaction, Command, TextSelection } from "prosemirror-state";
 import { EditorView, Decoration, DecorationSet } from "prosemirror-view";
+import { Step, StepResult } from "prosemirror-transform";
 import { baseKeymap, chainCommands, splitBlockAs, toggleMark } from "prosemirror-commands";
 import { keymap } from "prosemirror-keymap";
 import {
@@ -27,6 +28,15 @@ export type Shortcut = {
   commandId: string;
   instruction: string;
 };
+// A no-op step travels with the edit through ProseMirror undo and redo. An
+// ordinary transaction's metadata would be lost when history inverts it.
+class DecisionStep extends Step {
+  constructor(readonly runId: string, readonly revision: number) { super(); }
+  apply(doc: Node) { return StepResult.ok(doc); }
+  invert() { return this; }
+  map() { return this; }
+  toJSON() { return { stepType: "folioDecision", runId: this.runId, revision: this.revision }; }
+}
 export function parseShortcut(line: string, commandId: string): Shortcut | null {
   const match = /^@(now|todo|tdodo|note)(?:\s+(.+))?$/i.exec(line.trimEnd());
   if (!match) return null;
@@ -82,10 +92,17 @@ function inlineNodes(text: string) {
     return schema.text(token.text, marks);
   });
 }
+// Preserve the exact source of unchanged blocks, including legacy plain text.
+// ProseMirror nodes are immutable, so typing creates a fresh cache key.
+const sources = new WeakMap<Node, string>();
 function make(b: Block) {
-  return schema.node("block", { id: b.id, kind: b.kind }, inlineNodes(b.text));
+  const node = schema.node("block", { id: b.id, kind: b.kind }, inlineNodes(b.text));
+  sources.set(node, b.text);
+  return node;
 }
-function serializeBlock(node: Node) {
+export function serializeBlock(node: Node) {
+  const source = sources.get(node);
+  if (source !== undefined) return source;
   if (node.attrs.kind === "p" && isPictureMarkdown(node.textContent)) return node.textContent;
   const tokens: InlineToken[] = [];
   node.forEach((child) => {
@@ -100,7 +117,9 @@ function serializeBlock(node: Node) {
       href: link?.attrs.href,
     });
   });
-  return serializeInline(tokens);
+  const text = serializeInline(tokens);
+  sources.set(node, text);
+  return text;
 }
 function blocks(doc: Node) {
   const out: Block[] = [];
@@ -110,15 +129,15 @@ function blocks(doc: Node) {
 
 function lockedTouched(before: Node, after: Node, locked: Set<string>) {
   if (!locked.size) return false;
-  const present = new Map<string, { kind: string; text: string }>();
+  const present = new Map<string, Node>();
   after.forEach((node) => {
-    present.set(node.attrs.id, { kind: node.attrs.kind, text: node.textContent });
+    present.set(node.attrs.id, node);
   });
   let touched = false;
   before.forEach((node) => {
     if (!locked.has(node.attrs.id)) return;
     const now = present.get(node.attrs.id);
-    if (!now || now.kind !== node.attrs.kind || now.text !== node.textContent) touched = true;
+    if (!now?.eq(node)) touched = true;
   });
   return touched;
 }
@@ -126,14 +145,14 @@ function lockedTouched(before: Node, after: Node, locked: Set<string>) {
 export function editor(
   initial: Block[],
   ui: {
-    change: (action: string) => void;
+    change: (action: string, decisionId?: string, decisionRevision?: number) => void;
     flush: () => void;
     select: () => void;
     linkedNote: (id: string) => boolean;
     shortcut: (command: Shortcut) => void;
     shortcutHint: (command: Shortcut) => string;
     shortcutBlocked: (command: Shortcut) => string;
-    locked: () => Set<string>;
+    locked: (exclude?: string) => Set<string>;
     lockedBlocked: () => void;
     decorations: (doc: Node) => Decoration[];
   },
@@ -141,7 +160,8 @@ export function editor(
   let view: EditorView;
   const current = () => view.state.selection.$from.parent.attrs;
   const refresh = () => view.dispatch(view.state.tr.setMeta("addToHistory", false));
-  const get = () => blocks(view.state.doc);
+  const get = (state = view.state, edits?: Edit[]) =>
+    blocks(edits ? editTransaction(state, edits).doc : state.doc);
   function format(kind: string) {
     const tr = view.state.tr;
     const { from, to } = tr.selection;
@@ -496,7 +516,8 @@ export function editor(
     dispatchTransaction(tr: Transaction) {
       const previous = view.state;
       const next = previous.apply(tr);
-      if (tr.docChanged && lockedTouched(previous.doc, next.doc, ui.locked())) {
+      const decision = tr.steps.find((s) => s instanceof DecisionStep);
+      if (tr.docChanged && lockedTouched(previous.doc, next.doc, ui.locked(decision?.runId))) {
         ui.lockedBlocked();
         toolbar();
         return;
@@ -521,7 +542,7 @@ export function editor(
         action = redoDepth(next) > redoDepth(previous) ? "Undo" : "Redo";
       }
       view.updateState(next);
-      if (tr.docChanged) ui.change(action);
+      if (tr.docChanged) ui.change(action, decision?.runId, decision?.revision);
       toolbar();
     },
   });
@@ -544,21 +565,12 @@ export function editor(
     return { blockId: ids.length === 1 ? ids[0] : null, text: text.slice(0, 12000) };
   }
 
-  function locate(id: string) {
+  function locate(id: string, doc = view.state.doc) {
     let pos = -1;
-    view.state.doc.forEach((n, p) => {
+    doc.forEach((n, p) => {
       if (n.attrs.id === id) pos = p;
     });
     return pos;
-  }
-  function replace(id: string, text: string) {
-    const pos = locate(id);
-    if (pos < 0) throw Error("Target missing");
-    const tr = closeHistory(view.state.tr);
-    const n = tr.doc.nodeAt(pos)!;
-    tr.replaceWith(pos + 1, pos + n.nodeSize - 1, Fragment.fromArray(inlineNodes(text)));
-    view.dispatch(tr.setMeta("action", "Accepted"));
-    view.dispatch(closeHistory(view.state.tr));
   }
   function insertAfter(
     id: string,
@@ -574,11 +586,11 @@ export function editor(
     view.dispatch(tr.setMeta("action", action));
     view.dispatch(closeHistory(view.state.tr));
   }
-  function applyEdits(changes: Edit[]) {
-    const tr = closeHistory(view.state.tr);
+  function editTransaction(state: EditorState, changes: Edit[]) {
+    const tr = closeHistory(state.tr);
     const groups = new Map<number, Edit[]>();
     for (const c of changes) {
-      const pos = c.base ? locate(c.base.id) : -1;
+      const pos = c.base ? locate(c.base.id, state.doc) : -1;
       if (c.base && pos < 0) throw Error("Target missing");
       const list = groups.get(pos) || [];
       list.push(c);
@@ -600,7 +612,12 @@ export function editor(
       const end = old ? pos + old.nodeSize : 0;
       tr.replaceWith(change ? pos : end, end, content);
     }
-    view.dispatch(tr.setMeta("action", "Accepted"));
+    return tr;
+  }
+  function applyEdits(changes: Edit[], runId: string, revision: number) {
+    const tr = editTransaction(view.state, changes);
+    view.dispatch(tr.step(new DecisionStep(runId, revision)).setMeta("action", "Accepted"));
+    if (!view.state.doc.eq(tr.doc)) throw Error("The editor could not show the saved edit.");
     view.dispatch(closeHistory(view.state.tr));
   }
   function removeNote(id: string) {
@@ -661,7 +678,6 @@ export function editor(
     current,
     selectionContext,
     refresh,
-    replace,
     applyEdits,
     insertAfter,
     removeNote,

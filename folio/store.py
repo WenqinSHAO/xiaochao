@@ -87,11 +87,13 @@ def prepare_request(data, doc, parent=None, sources=None, db=None, root=None):
             require(sources and prompt == command["text"].strip(), "Choose saved excerpts and enter an instruction.")
         elif data["shortcut"] == "note":
             require(prompt == command["text"].strip(), "The editorial note changed.")
-            run["context"]["request"] = "Propose one edit based on this editorial note for manual review."
+            run["context"]["request"] = "Propose changes based on this editorial note for manual review."
         else:
             match = re.fullmatch(r"@(now|todo|tdodo)\s+(.+)", command["text"].rstrip(), re.I)
             require(match and match[1].lower().replace("tdodo", "todo") == data["shortcut"]
-                    and match[2].strip() == prompt, "The command line changed.")
+                    and (match[2].strip() == prompt or
+                         match[2].strip() == re.sub(r"([\\*~`\[\]])", r"\\\1", prompt)),
+                    "The command line changed.")
     else:
         if target is not None or mode == "revise":
             require(base and base["kind"] != "note", "Choose a manuscript block.")
@@ -106,12 +108,19 @@ def prepare_request(data, doc, parent=None, sources=None, db=None, root=None):
                 scope["focusedBlock"] = next((b["number"] for b in blocks if b["id"] == target), None)
             if mode == "document":
                 marker = dict(id=uid(), kind="note", text="")
-                scope = run["context"] = command_context([*doc, marker], marker, prompt)
+                at = doc.index(base) + 1 if base else len(doc)
+                scope = run["context"] = command_context([*doc[:at], marker, *doc[at:]], marker, prompt)
                 scope.pop("here")
                 if base:
                     scope["focusedBlock"] = next((b["number"] for b in blocks if b["id"] == target), None)
             if db is not None:
                 saved = runs(db)
+                if mode == "document":
+                    numbers = {b["id"]: b["number"] for b in blocks}
+                    pending = [pending_summary(r, numbers) for r in saved
+                               if r["status"] in ("ready", "conflict")]
+                    if pending:
+                        scope["pendingProposals"] = pending
                 if data.get("notes") is True:
                     run["notes"] = True
                     tasks = {r["commandId"]: r for r in saved if r.get("commandId")}
@@ -125,6 +134,12 @@ def prepare_request(data, doc, parent=None, sources=None, db=None, root=None):
                                 todo=task.get("deferred", {}).get("text")))
                         elif b["kind"] != "note" and b["text"].strip():
                             n += 1
+                for field in ("editorialNotes", "pendingProposals"):
+                    entries = scope.get(field, [])
+                    if entries and len(dump(entries)) > 4000:
+                        run.setdefault("editorial", {})[field] = entries
+                        scope[field] = []
+                        scope[field + "Count"] = len(entries)
                 pairs = [dict(instruction=r["prompt"][:1000], answer=r["answer"][:3000])
                          for r in saved if r.get("document") and r["status"] == "answered"
                          and (not r.get("notes") or run.get("notes"))
@@ -157,17 +172,20 @@ def prepare_request(data, doc, parent=None, sources=None, db=None, root=None):
                 kind, body = db.execute("SELECT kind,body FROM artefacts WHERE id=?", (pin["source"],)).fetchone()
                 if kind in ("csv", "tsv"):
                     run["context"]["sources"][i]["header"] = body[:512].split("\n", 1)[0]
+    if db is not None and mode in ("command", "document"):
+        describe_locks(run, doc, live_runs(db))
     run["modelContext"] = model_context(run)
     return run
 
 
-def preview(data, db=None, root=None):
+def preview(data, db=None, root=None, render=None):
     # Use the same draft and history as submission, without persisting an unsent request.
     require(data["mode"] in ("discuss", "revise", "document"), "Unknown mode.")
     doc = data["doc"] if data.get("document") or data["mode"] == "document" else ([] if data["passage"] is None else [data["passage"]])
     if doc:
         validate(doc)
-    return prepare_request(data, doc, db=db, root=root)["modelContext"]
+    run = prepare_request(data, doc, db=db, root=root)
+    return render(run) if render else run["modelContext"]
 
 
 def event(run, status):
@@ -177,19 +195,148 @@ def event(run, status):
     run["events"].append({"status": status, "at": time.time()})
 
 
+def sync_changes(run, doc, *, transition=True):
+    """Derive review state from item decisions and the current manuscript."""
+    if not run.get("changes"):
+        return False
+    states = edits.change_states(run)
+    flags = edits.undone_flags(run, states)
+    conflicts = edits.change_conflicts(doc, run, states)
+    selected = [i for i, state in enumerate(states) if state == "accepted"]
+    pending = "pending" in states
+    fields = dict(itemStates=states, itemUndone=flags, itemConflicts=conflicts, overlap=any(conflicts),
+                  undone=not pending and bool(selected) and all(flags[i] for i in selected))
+    if selected or "selected" in run:
+        fields["selected"] = selected
+    changed = any(run.get(k) != v for k, v in fields.items())
+    run.update(fields)
+    if transition and run["status"] in ("ready", "conflict"):
+        if pending:
+            status = "conflict" if any(conflicts) else "ready"
+        else:
+            status = ("accepted" if len(selected) == len(states) else
+                      "adjusted" if selected else "rejected")
+        if status != run["status"]:
+            event(run, status)
+            changed = True
+    return changed
+
+
+def init_changes(run, changes, doc):
+    run["changes"] = changes
+    run["itemStates"] = ["pending"] * len(changes)
+    run["itemUndone"] = [False] * len(changes)
+    run.pop("selected", None)
+    sync_changes(run, doc, transition=False)
+    return run.get("itemConflicts", [])
+
+
+def decide_changes(db, run, data, doc, rev):
+    """Commit a card or a batch, and keep the evidence for each decision."""
+    states = edits.change_states(run)
+    pending = [i for i, state in enumerate(states) if state == "pending"]
+    single = "index" in data
+    if single:
+        index = data["index"]
+        require(type(index) is int and index in pending, "Choose a pending change.")
+        pending = [index]
+    require(pending, "No pending changes.")
+    selected = []
+    committed = []
+    if data["op"] == "accept":
+        require(not data.get("automatic"), "Automatic acceptance is disabled. Review the edit manually.")
+        selected = pending if single else data.get("selected")
+        require(isinstance(selected, list) and selected and
+                all(type(i) is int and i in pending for i in selected) and len(set(selected)) == len(selected),
+                "Choose pending changes.")
+        selected = sorted(selected)
+        require(not any(run["itemConflicts"][i] for i in selected),
+                "The target changed. Reject this change or review the current draft.")
+        try:
+            doc, committed = edits.apply_changes(doc, run, selected)
+        except ValueError:
+            raise Invalid("Choose edits that leave a document.") from None
+        validate(doc)
+        rev = revision(db, doc, run["adapter"], "Applied document changes", run["id"])
+        run["revision"] = rev
+
+    skipped = [i for i in pending if i not in selected]
+    reasons = data.get("itemReasons", {})
+    require(isinstance(reasons, dict) and reasons.keys() <= {str(i) for i in pending}
+            and all(isinstance(v, str) and len(v) <= 2000 for v in reasons.values()),
+            "Invalid decision note.")
+    for action, indices in (("Accepted", selected), ("Rejected", skipped)):
+        if not indices:
+            continue
+        record = dict(action=action, indices=indices, at=time.time(), revision=rev)
+        if data.get("reason"):
+            record["reason"] = data["reason"]
+        notes = {str(i): reasons[str(i)] for i in indices if str(i) in reasons}
+        if notes:
+            record["itemReasons"] = notes
+        run.setdefault("decisions", []).append(record)
+        for i in indices:
+            states[i] = action.lower()
+    run["itemStates"] = states
+    sync_changes(run, doc)
+    put(db, run)
+    return doc, dict(rev=rev, run=run, applied=selected, committed=committed)
+
+
 def get_run(db, key):
     row = db.execute("SELECT data FROM runs WHERE id=?", (key,)).fetchone()
     require(row, "Unknown request.")
     return unpack(row[0])
 
 
+def index_run(db, run):
+    db.execute("""INSERT INTO run_index(id,status,command,undone,has_sources) VALUES (?,?,?,?,?)
+               ON CONFLICT(id) DO UPDATE SET status=excluded.status, undone=excluded.undone""",
+               (run["id"], run["status"], run.get("commandId"), bool(run.get("undone")), bool(run.get("sources"))))
+
+
 def put(db, run):
     db.execute("INSERT INTO runs VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
                (run["id"], pack(run)))
+    index_run(db, run)
 
 
 def runs(db):
     return [unpack(row[0]) for row in db.execute("SELECT data FROM runs ORDER BY rowid")]
+
+
+def live_runs(db):
+    return [get_run(db, key) for key, in db.execute(
+        "SELECT id FROM run_index WHERE status IN ('working','ready','conflict') ORDER BY rowid")]
+
+
+def annotation_tasks(db):
+    # Older standalone annotations carry their excerpts only in the run.
+    for key, cmd, status, undone, legacy in db.execute("""
+            SELECT id, command, status, undone, has_sources AND block IS NULL
+            FROM run_index LEFT JOIN source_notes ON command=block
+            WHERE command IS NOT NULL ORDER BY run_index.rowid"""):
+        yield get_run(db, key) if legacy else dict(commandId=cmd, status=status, undone=undone)
+
+
+def decision_page(db, start):
+    keys = db.execute("""SELECT id FROM run_index WHERE status IN ('accepted','adjusted','rejected')
+                       ORDER BY rowid DESC LIMIT 6 OFFSET ?""", (start,)).fetchall()
+    items = []
+    for key, in keys[:5]:
+        r = get_run(db, key)
+        item = dict(revision=r["baseRev"], request=r["prompt"][:240],
+                    outcome="undone" if r.get("undone") else r["status"])
+        if r.get("changes"):
+            statuses = edits.item_statuses(r)
+            if "undone" in statuses and "accepted" in statuses:
+                item["outcome"] = "partially undone"
+            item.update(changeCount=len(statuses), appliedCount=statuses.count("accepted"),
+                        undoneCount=statuses.count("undone"), rejectedCount=statuses.count("rejected"))
+        else:
+            item.update(proposal=r.get("proposal", "")[:320], final=r.get("final", "")[:320])
+        items.append(item)
+    return dict(results=items, **({"next": start + 5} if len(keys) > 5 else {}))
 
 
 def pack(value):
@@ -219,40 +366,57 @@ def preceding(doc, anchor):
             previous = b
 
 
-def command_locks(doc, command_id):
-    return {command_id}
+def describe_locks(run, snapshot, requests):
+    """Translate current locks into this request's own frozen numbering."""
+    scope = run["context"]
+    locked = other_locks(requests, snapshot, exclude=run.get("id"))
+    scope.pop("lockedBlocks", None)
+    if locked:
+        numbers = [b["number"] for b in manuscript(snapshot) if b["id"] in locked]
+        if "__start__" in locked and run["mode"] == "document":
+            numbers.insert(0, 0)
+        if numbers:
+            scope["lockedBlocks"] = numbers
+
+
+def pending_summary(run, numbers):
+    changes = run.get("changes") or [dict(operation=run.get("operation", "replace"),
+                                            base=run["base"], after=dict(text=run["proposal"]))]
+    states = (edits.item_statuses(run) if run.get("changes") else
+              ["conflict" if run["status"] == "conflict" else "pending"])
+    return dict(request=run["prompt"], status=run["status"],
+                changes=[dict(operation=c["operation"],
+                              target=numbers.get(c["base"]["id"], "command" if c["base"]["kind"] == "note"
+                                                 else "removed") if c["base"] else 0,
+                              proposed=c["after"]["text"] if c["after"] else "",
+                              status=states[i] if i < len(states) else "pending")
+                         for i, c in enumerate(changes)])
 
 
 def run_locks(doc, run):
-    if run["status"] not in ACTIVE:
+    if run.get("changes"):
+        if run["status"] not in ACTIVE:
+            return set()
+        states = edits.change_states(run)
+        conflicts = edits.change_conflicts(doc, run, states)
+        ids = set()
+        if run["status"] == "working":
+            ids.update(run.get("focus") or [])
+        pending_ready = 0
+        for i, change in enumerate(run["changes"]):
+            if states[i] == "pending" and not conflicts[i]:
+                pending_ready += 1
+                ids.add(change["base"]["id"] if change["base"] else "__start__")
+        if run.get("commandId") and (run["status"] == "working" or pending_ready):
+            ids.add(run["commandId"])
+        return ids
+    if run["status"] not in ("working", "ready"):
         return set()
-    ids = set(run.get("focus") or [])
-    if run.get("target"):
+    ids = set(run.get("focus") or []) if run["status"] == "working" else set()
+    if run.get("mode") == "revise" and not run.get("changes"):
         ids.add(run["target"])
-    if run.get("mode") == "command" and run.get("commandId") and not run.get("focus"):
-        ids.update(command_locks(doc, run["commandId"]))
-    if run.get("commandId") and run.get("target") == run.get("commandId"):
-        ids.update(command_locks(doc, run["commandId"]))
-    for change in run.get("changes") or []:
-        anchor = (change.get("base") or {}).get("id")
-        if anchor:
-            ids.add(anchor)
-        elif change.get("operation") == "insert":
-            ids.add("__start__")
-    return ids
-
-
-def request_locks(doc, data):
-    mode = data.get("mode")
-    if mode == "document":
-        return None
-    ids = set()
-    if data.get("target"):
-        ids.add(data["target"])
-    if mode == "command" or data.get("shortcut") is not None:
-        command_id = data.get("commandId")
-        if command_id:
-            ids.update(command_locks(doc, command_id))
+    if run.get("commandId"):
+        ids.add(run["commandId"])
     return ids
 
 
@@ -267,10 +431,10 @@ def other_locks(previous_runs, doc, exclude=None):
 
 def check_request_locks(previous_runs, doc, data, exclude=None):
     locked = other_locks(previous_runs, doc, exclude)
-    if data.get("mode") == "document":
-        require(not locked, "Finish or discard pending edits before starting a document review.")
-        return
-    candidate = request_locks(doc, data) or set()
+    # Assistant selections and discussion targets are reading context.
+    candidate = {data["target"]} if data.get("mode") == "revise" else set()
+    if data.get("commandId"):
+        candidate.add(data["commandId"])
     require(not (candidate & locked), "That paragraph is locked by another pending request.")
 
 
@@ -289,6 +453,29 @@ def finish_feedback(r, result=None, error=None):
     exchange = r["discussion"][-1]
     if error:
         exchange["error"] = error
+    elif r.get("changes"):
+        require(isinstance(result, dict) and set(result) == {"answer", "revisions"} and
+                isinstance(result["answer"], str) and result["answer"].strip() and
+                isinstance(result["revisions"], list), "Invalid discussion reply.")
+        states = edits.change_states(r)
+        focus = exchange.get("index")
+        seen = set()
+        for item in result["revisions"]:
+            require(isinstance(item, dict) and set(item) == {"index", "text"}
+                    and type(item["index"]) is int and 1 <= item["index"] <= len(r["changes"])
+                    and item["index"] not in seen and line(item["text"]) and item["text"].strip(),
+                    "Invalid change revision.")
+            seen.add(item["index"])
+            index = item["index"] - 1
+            require(states[index] == "pending", "Only pending changes can be revised.")
+            require(not r["itemConflicts"][index], "The target changed during discussion.")
+            require(focus is None or index == focus, "Revise the discussed change only.")
+            change = r["changes"][index]
+            require(change["after"], "A deletion has no wording to revise.")
+            after = dict(change["after"], text=item["text"])
+            require(after != change["base"], "No change proposed.")
+            change["after"] = after
+        exchange.update(result)
     else:
         require(isinstance(result, dict) and set(result) == {"answer", "proposal"} and
                 isinstance(result["answer"], str) and result["answer"].strip() and
@@ -298,7 +485,10 @@ def finish_feedback(r, result=None, error=None):
             r["proposal"] = result["proposal"]
         exchange.update(result)
     r.pop("reviewing")
-    event(r, "conflict" if r.get("overlap") else "ready")
+    if r.get("changes"):
+        event(r, "conflict" if any(r.get("itemConflicts") or []) else "ready")
+    else:
+        event(r, "conflict" if r.get("overlap") else "ready")
 
 
 def revision(db, doc, actor, action, run=None):
@@ -356,16 +546,27 @@ class Store:
                        id INTEGER PRIMARY KEY, parent INTEGER, at REAL, actor TEXT,
                        action TEXT, run TEXT, doc TEXT)""")
             db.execute("CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, data TEXT)")
+            # Rebuildable projection. Autosave needs active requests, not every
+            # compressed historical prompt, exchange and tool result.
+            db.execute("""CREATE TABLE IF NOT EXISTS run_index(
+                       id TEXT PRIMARY KEY, status TEXT, command TEXT, undone INTEGER, has_sources INTEGER)""")
+            for data, in db.execute("SELECT data FROM runs WHERE id NOT IN (SELECT id FROM run_index) ORDER BY rowid"):
+                index_run(db, unpack(data))
             if not db.execute("SELECT 1 FROM revisions").fetchone():
                 fixture = Path(__file__).resolve().parents[1] / "fixtures/ferry.json"
                 doc = json.loads(fixture.read_text()) if demo else [{"kind": "p", "text": ""}]
                 revision(db, [dict(b, id=uid()) for b in doc], "Folio", "Created")
-            for r in runs(db):
-                if r["status"] == "working":
+            current = head(db)[1]
+            for r in live_runs(db):
+                interrupted = r["status"] == "working"
+                if interrupted:
                     if r.get("reviewing"):
                         finish_feedback(r, error="Discussion interrupted.")
                     else:
                         event(r, "interrupted")
+                # Older databases have no per-card flags. Resolve them before
+                # the browser creates its first editor decorations.
+                if sync_changes(r, current) or interrupted:
                     put(db, r)
 
     @contextmanager
@@ -381,19 +582,21 @@ class Store:
                     db.execute("BEGIN IMMEDIATE")
                     if any(db.execute("SELECT 1 FROM " + name + " LIMIT 1").fetchone()
                            for name in ("source_notes", "pins", "annotation_exports", "artefacts")):
+                        tasks = annotation_tasks(db)
                         self.annotation_warnings = annotations.sync(db, self.root, head(db)[1],
-                                                                    runs(db), library.excerpts(db))
+                                                                    tasks, library.excerpts(db))
         finally:
             db.close()
 
-    def artefacts(self, data):
+    def artefacts(self, data, render=None):
         if data["op"] == "tree":
             return {"items": project.scan(self.root), "warnings": self.annotation_warnings}
         with self.transaction() as db:
             if data["op"] == "preview":
                 validate(data["doc"])
                 data = dict(data, mode="command", shortcut=data.get("shortcut", "source"))
-                return prepare_request(data, data["doc"], sources=command_sources(db, data), db=db, root=self.root)["modelContext"]
+                run = prepare_request(data, data["doc"], sources=command_sources(db, data), db=db, root=self.root)
+                return render(run) if render else run["modelContext"]
             return library.library(db, self.root, data)
 
     def state(self, history=False):
@@ -420,6 +623,7 @@ class Store:
                 if r["status"] not in ACTIVE:
                     return {"rev": rev, "run": r, "duplicate": True}
             require(data["rev"] == rev, "Another tab saved changes. Copy your unsaved text before reloading.")
+            head_doc = doc
             incoming = data["doc"]
             validate(incoming)
             if op == "attach":
@@ -427,27 +631,37 @@ class Store:
                 note = block(incoming, key)
                 require(note and note["kind"] == "note" and not block(doc, key), "Choose a new note.")
                 refs = library.attach(db, self.root, key, data)
-            previous_runs = runs(db)
+            previous_runs = live_runs(db)
             working_run = next((r for r in reversed(previous_runs) if r["status"] == "working"), None)
-            locked = other_locks(previous_runs, doc)
-            if locked and doc != incoming:
-                incoming_blocks = {b["id"]: b for b in incoming}
-                for b in doc:
-                    if b["id"] in locked and incoming_blocks.get(b["id"]) != b:
-                        raise Invalid("This paragraph is locked until its proposal is accepted or rejected.")
+            outcomes = []
             if doc != incoming:
                 action = data.get("action", "Edited")
                 require(action in ("Edited", "Undo", "Redo"), "Invalid action.")
                 rev = revision(db, incoming, "You", action)
-                if action in ("Undo", "Redo"):
-                    prior = {b["id"]: b for b in doc}
-                    latest = {b["id"]: b for b in incoming}
-                    for past in reversed(previous_runs):
-                        if bool(past.get("undone")) != (action == "Redo"):
-                            continue
-                        if edits.track_decision(past, prior, latest, action, rev):
-                            put(db, past)
-                            break
+                incoming_blocks = {b["id"]: b for b in incoming}
+                reversal = None
+                if action in ("Undo", "Redo") and data.get("decisionId"):
+                    past = get_run(db, data["decisionId"])
+                    if edits.track_decision(past, {b["id"]: b for b in doc}, incoming_blocks,
+                                            action, rev, data.get("decisionRevision")):
+                        reversal = past["id"]
+                        past["outcomes"][-1]["at"] = time.time()
+                        put(db, past)
+                        outcomes.append(past)
+                        for index, item in enumerate(previous_runs):
+                            if item["id"] == reversal:
+                                previous_runs[index] = past
+
+                # Only a verified history step may pass its own sibling locks.
+                # Other requests still protect their targets. A failed check
+                # rolls back the revision and the outcome together.
+                locked = other_locks(previous_runs, doc, exclude=reversal)
+                observed = data.get("observedLocks")
+                for b in doc:
+                    if b["id"] in locked and incoming_blocks.get(b["id"]) != b:
+                        # Preserve typing that preceded a newly arriving claim.
+                        require(isinstance(observed, list) and b["id"] not in observed,
+                                "This paragraph is locked until its proposal is accepted or rejected.")
                 doc = incoming
             active_runs = [r for r in previous_runs if r["status"] in ACTIVE]
             touched_raw = data.get("touched")
@@ -456,7 +670,12 @@ class Store:
                 changed_run = False
                 if check_support(active, doc):
                     changed_run = True
-                if active["mode"] == "revise" and (
+                if active.get("focus") and doc is not head_doc:
+                    remaining = [key for key in active["focus"] if block(doc, key) == block(head_doc, key)]
+                    if remaining != active["focus"]:
+                        active["focus"] = remaining
+                        changed_run = True
+                if active["mode"] == "revise" and not active.get("changes") and (
                     block(doc, active["target"]) != active["base"]
                     or active["id"] in touched
                 ):
@@ -464,23 +683,47 @@ class Store:
                     if active["status"] == "ready":
                         event(active, "conflict")
                     changed_run = True
-                if active.get("changes") and not edits.matches(doc, active["changes"]):
-                    if active["status"] == "ready":
-                        event(active, "conflict")
+                if active.get("changes"):
+                    if sync_changes(active, doc):
                         changed_run = True
                 if changed_run:
                     put(db, active)
             if op == "feedback":
                 require(not working_run, "Wait for the active turn to finish.")
                 r = next((item for item in previous_runs if item["id"] == data["id"]), None)
-                require(r and r["mode"] == "revise" and r["status"] == "ready" and r.get("proposal"),
+                require(r and (r.get("proposal") or r.get("changes")),
                         "The proposal changed. Check its current text.")
                 prompt = data["prompt"].strip()
                 require(0 < len(prompt) <= 12000, "Write a follow-up question or instruction.")
-                ctx = edits.feedback_context(r, prompt)
-                r.setdefault("originalProposal", r["proposal"])
-                r.setdefault("discussion", []).append(dict(instruction=prompt, before=r["proposal"],
-                                                        modelContext=ctx, at=time.time()))
+                item_index = data.get("index")
+                if r.get("changes"):
+                    require(r["status"] in ("ready", "conflict"),
+                            "The proposal changed. Check its current text.")
+                    states = edits.change_states(r)
+                    conflicts = edits.change_conflicts(doc, r, states)
+                    if item_index is not None:
+                        require(type(item_index) is int and 0 <= item_index < len(states)
+                                and states[item_index] == "pending" and not conflicts[item_index],
+                                "That change cannot be discussed.")
+                    else:
+                        require(any(states[i] == "pending" and not conflicts[i]
+                                    for i in range(len(states))),
+                                "No pending change to discuss.")
+                else:
+                    require(r["status"] == "ready", "The proposal changed. Check its current text.")
+                    item_index = None
+                ctx = edits.feedback_context(r, prompt, item_index)
+                if r.get("proposal"):
+                    r.setdefault("originalProposal", r["proposal"])
+                else:
+                    r.setdefault("originalChanges", r["changes"])
+                    # Replacing a wording must not mutate the preserved original.
+                    r["changes"] = [dict(c) for c in r["changes"]]
+                exchange = dict(instruction=prompt, before=r.get("proposal"),
+                                modelContext=ctx, at=time.time())
+                if item_index is not None:
+                    exchange["index"] = item_index
+                r.setdefault("discussion", []).append(exchange)
                 r.update(reviewing=uid(), manual=True)
                 event(r, "working")
                 put(db, r)
@@ -491,8 +734,7 @@ class Store:
             if op == "save":
                 return dict(rev=rev, run=active_runs[-1] if active_runs else None,
                             runs=[r for r in previous_runs if r["status"] in ACTIVE],
-                            outcomes=[r for r in previous_runs
-                    if r.get("outcomes") and r["outcomes"][-1]["revision"] == rev])
+                            outcomes=outcomes)
             if op in ("start", "queue"):
                 require(op == "queue" or not working_run, "Wait for the active turn to finish.")
                 shortcut = data.get("shortcut")
@@ -530,6 +772,7 @@ class Store:
                         r["context"]["todo"] = r["deferred"]["text"]
                     if r["mode"] == "command":
                         scope = r["context"]
+                        describe_locks(r, original(db, r), previous_runs)
                         if "totalBlocks" not in scope:
                             # Preserve old excerpts and their numbers, including a detached task.
                             scope.pop("titleId", None)
@@ -554,22 +797,16 @@ class Store:
                 return dict(rev=rev, run=r, stopKey=token)
             if op in ("accept", "reject") and data.get("reason"):
                 require(isinstance(data["reason"], str) and len(data["reason"]) <= 2000, "Shorten the reason.")
-                r["reason"] = data["reason"]
-            if op == "accept" and r.get("changes"):
-                require(not data.get("automatic"), "Automatic acceptance is disabled. Review the edit manually.")
-                require(r["status"] == "ready" and edits.matches(doc, r["changes"]),
-                        "The document changed. Review the current version.")
-                try:
-                    updated = edits.apply(doc, r["changes"], data["selected"])
-                except ValueError:
-                    raise Invalid("Choose edits that leave a document.") from None
-                validate(updated)
-                r["selected"] = data["selected"]
-                event(r, "accepted" if len(r["selected"]) == len(r["changes"]) else "adjusted")
-                r["revision"] = rev = revision(db, updated, r["adapter"], "Applied document edits", r["id"])
-                put(db, r)
-                return dict(rev=rev, run=r,
-                            runs=[x for x in previous_runs if x["status"] in ACTIVE])
+                if not r.get("changes") or ("index" not in data and not r.get("decisions")):
+                    r["reason"] = data["reason"]
+            if r.get("changes") and op in ("accept", "reject"):
+                updated, result = decide_changes(db, r, data, doc, rev)
+                if result["applied"]:
+                    for other in previous_runs:
+                        if other is not r and sync_changes(other, updated):
+                            put(db, other)
+                result["runs"] = [x for x in previous_runs if x["status"] in ACTIVE]
+                return result
             if op == "accept":
                 if r["status"] == "conflict":
                     return dict(rev=rev, run=r,
@@ -660,10 +897,11 @@ class Store:
         with self.transaction() as db:
             run = get_run(db, key)
             require(run["status"] == "working", "Request is closed.")
-            run.setdefault("reads", []).append(dict(tool=name, arguments=args, result=result))
+            turn = run["discussion"][-1] if run.get("reviewing") else run
+            turn.setdefault("reads", []).append(dict(tool=name, arguments=args, result=result))
             run["activity"] = "web" if web is not None else "read"
             if web is not None:
-                run.setdefault("webSearches", []).append(web)
+                turn.setdefault("webSearches", []).append(web)
             run["manual"] = True
             put(db, run)
 
@@ -673,14 +911,17 @@ class Store:
             run = get_run(db, key)
             require(run["status"] == "working", "Request is closed.")
             if name == "mark_edit_scope":
-                require(run["mode"] in ("command", "document") and isinstance(args, dict)
+                require(not run.get("reviewing") and run["mode"] in ("command", "document") and isinstance(args, dict)
                         and set(args) == {"blocks"} and isinstance(args["blocks"], list), "Invalid editing scope.")
                 seen = edits.supplied(run, original(db, run))
                 require(all(type(n) is int and n in seen for n in args["blocks"]), "Read complete blocks first.")
                 focus = [seen[n]["id"] for n in args["blocks"]]
-                require(not (set(focus) & other_locks(runs(db), head(db)[1], exclude=run["id"])),
+                require(not (set(focus) & other_locks(live_runs(db), head(db)[1], exclude=run["id"])),
                         "That paragraph is locked by another pending request.")
-                run["focus"] = list(dict.fromkeys([*(run.get("focus") or []), *focus]))
+                current = {b["id"]: b for b in head(db)[1]}
+                require(all(current.get(seen[n]["id"]) == {k: seen[n][k] for k in ("id", "kind", "text")}
+                            for n in args["blocks"]), "That paragraph changed since the request started.")
+                run["focus"] = list(dict.fromkeys(focus))
                 put(db, run)
                 return {"marked": args["blocks"]}
             reads = run.setdefault("reads", [])
@@ -746,9 +987,11 @@ class Store:
                 raise Invalid("Invalid or out-of-scope change.") from None
             current_doc = head(db)[1]
             candidate = {c["base"]["id"] for c in changes if c["base"]}
-            require(not (candidate & other_locks(runs(db), current_doc, exclude=run["id"])),
+            require(not (candidate & other_locks(live_runs(db), current_doc, exclude=run["id"])),
                     "That paragraph is locked by another pending request.")
             run["operation"] = "changes"
+            if text.strip():
+                run["answer"] = text
             if len(changes) == 1:
                 change = changes[0]
                 if change["operation"] == "insert" and change["after"]["kind"] == "p":
@@ -775,10 +1018,9 @@ class Store:
                     if block(current_doc, target) != change["base"]:
                         run["overlap"] = True
                     return dict(operation="replace", target=target, text=change["after"]["text"])
-            run.update(mode="revise", changes=changes)
-            if text.strip():
-                run["answer"] = text
-            event(run, "ready" if edits.matches(current_doc, changes) else "conflict")
+            run.update(mode="revise")
+            conflicts = init_changes(run, changes, current_doc)
+            event(run, "conflict" if any(conflicts) else "ready")
             return None
         op, target = result["operation"], result["target"]
         run["operation"] = op
@@ -828,9 +1070,7 @@ class Store:
                 (op == "insert" and (seen or target == run["commandId"])),
                 "The proposed edit is outside the supplied text.")
         candidate = {target}
-        if target == run.get("commandId"):
-            candidate |= command_locks(head(db)[1], target)
-        require(not (candidate & other_locks(runs(db), head(db)[1], exclude=run["id"])),
+        require(not (candidate & other_locks(live_runs(db), head(db)[1], exclude=run["id"])),
                 "That paragraph is locked by another pending request.")
         # Bind the chosen ID to the original snapshot, even after a queued task
         # has waited through intervening edits. Never rebase by matching text.
@@ -856,7 +1096,7 @@ class Store:
         """Only explicit file tool calls can create an agent output."""
         with self.transaction() as db:
             run = get_run(db, key)
-            require(run["status"] == "working" and run["mode"] != "revise", "No active file request.")
+            require(run["status"] == "working" and not run.get("reviewing") and run["mode"] != "revise", "No active file request.")
             require(isinstance(path, str) and len(path) <= 500 and
                     Path(path).suffix.lower() in (".md", ".markdown", ".txt", ".csv", ".tsv", ".svg") and
                     Path(path).name.casefold() not in ("agents.md", "agents.override.md", "skill.md"),
@@ -881,26 +1121,26 @@ class Store:
             r = get_run(db, key)
             if r["status"] != "working" or feedback != r.get("reviewing"):
                 return
-            if feedback:
-                if metadata:
-                    r["discussion"][-1].update({k: v for k, v in metadata.items() if k in ("thread", "turn", "model")})
-                else:
-                    finish_feedback(r, result, error)
+            if feedback and not metadata:
+                finish_feedback(r, result, error)
                 put(db, r)
                 return
             if metadata:
-                r.update({k: v for k, v in metadata.items() if k in ("thread", "turn", "model", "activity", "commentary")})
+                turn = r["discussion"][-1] if feedback else r
+                turn.update({k: v for k, v in metadata.items()
+                             if k in ("thread", "turn", "model", "activity", "commentary", "modelContext")})
                 if "webSearch" in metadata:
-                    r.setdefault("webSearches", []).append(metadata["webSearch"])
+                    turn.setdefault("webSearches", []).append(metadata["webSearch"])
                     r["activity"] = "web"
                     r["manual"] = True
                 if "toolFailure" in metadata:
-                    r.setdefault("toolFailures", []).append(metadata["toolFailure"])
+                    turn.setdefault("toolFailures", []).append(metadata["toolFailure"])
                     r["activity"] = "blocked"
             if error:
                 event(r, "failed")
                 r["error"] = error
             elif result is not None:
+                r.pop("focus", None)
                 if r["mode"] == "document":
                     try:
                         changes = edits.proposal(r, original(db, r), result)
@@ -913,10 +1153,11 @@ class Store:
                             candidate.add(anchor)
                         elif change["operation"] == "insert":
                             candidate.add("__start__")
-                    require(not (candidate & other_locks(runs(db), head(db)[1], exclude=r["id"])),
+                    require(not (candidate & other_locks(live_runs(db), head(db)[1], exclude=r["id"])),
                             "The proposed edit overlaps a locked paragraph.")
-                    r.update(answer=result["answer"], changes=changes, manual=True)
-                    event(r, "answered" if not changes else "ready" if edits.matches(head(db)[1], changes) else "conflict")
+                    r.update(answer=result["answer"], manual=True)
+                    conflicts = init_changes(r, changes, head(db)[1])
+                    event(r, "answered" if not changes else "conflict" if any(conflicts) else "ready")
                     put(db, r)
                     return
                 if r["mode"] == "command":

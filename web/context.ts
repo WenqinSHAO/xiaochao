@@ -1,6 +1,7 @@
 import { $, el, button } from "./ui";
 
 export type ModelContext = {
+  tools?: unknown[];
   developerInstructions: string;
   input: { type: "text"; text: string }[];
   outputSchema: { properties: { operation?: { enum: string[] } } };
@@ -33,6 +34,10 @@ export function describeRead(step: Pick<Read, "tool" | "arguments">) {
       return "Read the passage around block " + number;
     case "read_source":
       return "Read around excerpt " + source;
+    case "read_editorial":
+      return "Inspected " + (step.arguments.collection === "editorialNotes" ? "editorial notes" : "pending proposals");
+    case "read_decisions":
+      return "Checked previous editing decisions";
     case "list_project":
       return "Listed project files";
     case "search_project":
@@ -312,12 +317,28 @@ export async function inspectContext(
     const message = context.input[0].text;
     const input = JSON.parse(message);
     body.replaceChildren();
+    if (input.lockedBlocks?.length)
+      body.append(el("p", "Read-only targets · " + input.lockedBlocks.join(", ")));
     if (typeof input.selection === "string" && input.selection.trim()) {
       const selected = el("div", "", "context-selection");
       selected.append(el("strong", "Highlighted selection"), el("blockquote", input.selection));
       body.append(selected);
     }
-    if (input.editorialNotes) {
+    if (input.editorialNotesCount)
+      body.append(el("p", input.editorialNotesCount + " notes available on request"));
+    if (input.pendingProposalsCount)
+      body.append(el("p", input.pendingProposalsCount + " pending proposals available on request"));
+    if (input.pendingProposals?.length) {
+      const section = el("details");
+      section.append(el("summary", "Pending proposals · " + input.pendingProposals.length));
+      for (const proposal of input.pendingProposals) {
+        section.append(el("strong", proposal.request));
+        for (const change of proposal.changes)
+          section.append(el("p", [change.status, change.operation, change.target, change.proposed].filter((v) => v != null).join(" · ")));
+      }
+      body.append(section);
+    }
+    if (input.editorialNotes?.length) {
       const notes = el("details");
       notes.append(el("summary", "Shared notes and tasks · " + input.editorialNotes.length));
       for (const note of input.editorialNotes)
@@ -379,6 +400,12 @@ export async function inspectContext(
         el("pre", context.developerInstructions, "model-instructions"),
         schema,
       );
+    }
+    if (context.tools?.length) {
+      const row = el("details");
+      row.append(el("summary", "Tools supplied by Folio · " + context.tools.length),
+        el("pre", JSON.stringify(context.tools, null, 2)));
+      body.append(row);
     }
     if (failures.length) {
       const row = el("details");

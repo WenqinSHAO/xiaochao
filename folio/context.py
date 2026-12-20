@@ -201,7 +201,8 @@ def model_context(run):
         fields = command_schema(operations)["properties"]
     elif run["mode"] == "document":
         from .edits import document_schema
-        task = ("Propose coordinated changes across the draft for manual review. Give a brief answer. "
+        task = ("Answer questions and research requests with changes []. For requested edits, "
+                "propose coordinated changes across the draft for manual review. Give a brief answer. "
                 "Return changes in order. Each change targets a complete numbered block. Replace or delete a "
                 "target at most once. For delete supply its kind and empty text. Insert after a block or use "
                 "target 0 for the beginning or an empty draft. For an outline or new section return multiple "
@@ -222,10 +223,23 @@ def model_context(run):
     if run["mode"] != "command":
         task += " Inline text may use Markdown bold, italic, strikethrough, inline code and links."
     if run.get("notes"):
-        task += " Editorial notes and tasks are private context. Only act on them as directed by the writer."
+        task += (" Editorial notes and tasks are private context. Distinguish editorial constraints and "
+                 "intentions from requested actions. Only act on them as directed by the writer.")
+        if run["mode"] == "document":
+            task += " Use read_decisions for relevant past choices when the writer asks about editing history."
+    if run.get("editorial"):
+        task += (" Large collections have a Count instead of inline entries. Use read_editorial with "
+                 "collection " + " or ".join(run["editorial"]) + " to inspect them as needed.")
+    if "pendingProposals" in run["context"]:
+        task += (" Pending proposals are unaccepted suggestions. Discuss them when asked. Read their targets "
+                 "freely but do not claim or propose edits to locked targets. Edits elsewhere are welcome.")
+    if run["context"].get("lockedBlocks"):
+        task += " lockedBlocks lists read-only targets. Use them as context without proposing edits to them."
     if run["mode"] in ("document", "command"):
         task += (" When planning edits, call mark_edit_scope with the complete numbered blocks you plan "
-                 "to change as soon as known, before drafting. For a local insertion at here or an answer skip it.")
+                 "to change as soon as known, before drafting. Each call replaces the entire set of editing locks. "
+                 "Release obsolete targets. Never lock blocks just to read them. If a target is unavailable, "
+                 "leave it alone and explain why. For a local insertion at here or an answer skip it.")
     if run.get("document") or run["context"].get("coverage") == "partial":
         task += (" Use manuscript_outline, search_manuscript and read_passage as needed on this "
                  "frozen revision. Consult missing passages before asking the writer. Search and outline "

@@ -17,9 +17,9 @@ schemas, validation, review UI and locks.
 4. **Operations are explicit and bounded.** There is no whole-document or
    string-replacement operation. Every change names a block operation, a target
    block, a resulting kind and one line of text.
-5. **Locks prevent concurrent overlap.** While a request works or awaits review,
-   its marked and proposed blocks are locked read-only until the request is
-   accepted, rejected, cancelled, failed or interrupted.
+5. **Locks prevent concurrent overlap.** Reading is unrestricted by locks.
+   Early claims reserve intended targets. Ready proposals reserve their actual
+   editing targets and command anchors.
 
 ## Canonical change operation
 
@@ -101,11 +101,14 @@ Review presentation:
   single same-kind replacement is presented in place at its block with
   **Accept**, **Edit**, **Discuss** and **Reject**, with the original wording,
   current wording and suggestion.
-- A multi-block proposal, a single deletion, or a change of block kind is
-  presented as selectable change cards, like Assistant review: **Apply
-  selected** applies the checked subset in one undo step and records the rest as
-  not applied; **Reject all** discards the proposal. Multi-block proposals do
-  not offer single-suggestion Discuss.
+- Multi-block proposals, single deletions and kind changes use change cards in
+  the manuscript. Each pending card offers **Discuss**, **Accept** and **Reject**.
+  Accept applies that change as its own revision and undo step; Reject records
+  it without a revision; both release that change's lock. Batch **Apply all
+  remaining** applies all pending changes in one revision and undo step and fails
+  if any pending target conflicts; **Reject all remaining** rejects pending
+  changes. Assistant shows proposal counts in its panel; inline commands expose
+  batch actions beside the cards.
 - Legacy single-operation results (`operation: insert|replace`, `target`,
   `text`) remain readable by the server for stored runs and compatibility, but
   the model contract uses `answer | changes | todo`.
@@ -124,23 +127,28 @@ context checkboxes.
 
 - `target` is an integer: `0` inserts at the start; `1..N` inserts after block N
   or replaces/deletes block N.
-- Zero or more changes may be proposed; the writer selects a subset to apply or
-  rejects all. Empty changes is an answer-only result.
+- Zero or more changes may be proposed; the writer decides each pending change
+  individually or batches the remaining pending changes. Empty changes is an
+  answer-only result.
 - Assistant requests include the numbered draft, editorial notes (including
   `@note`), recent eligible answers and tools for manuscript/project navigation.
   A selected passage or current paragraph is supplied as highlighted context;
   it is not the only context and does not restrict tool exploration.
-- When one or more proposals are pending on the document, the composer shows a
-  notice that Assistant cannot propose document changes; the request runs in
-  answer-only form (no `changes`) until pending proposals are accepted or
-  rejected. Editor locks still allow research and answering.
+- Assistant can inspect pending proposals and propose edits to disjoint
+  targets. The response schema remains the same throughout. Assistant cards
+  group by target in manuscript order. Previous and Next skip decided cards.
+  Inline reviews stay at their command.
+- Each card keeps its original index across partial decisions. The agent
+  and user see one-based numbers. The local API and stored decision records
+  use zero-based indices. Each decision records its revision, time and indices.
+  Batch decisions preserve separate notes for each card. Reasons stay local.
 - A legacy single-block revision request remains available to the server API
   and inline single-block proposals: fixed target, one replacement, no file
   tools. It is not a separate visible Assistant mode.
 
 ### Discuss on a pending suggestion
 
-Only for single-block pending suggestions.
+Single-text suggestions use this response shape.
 
 ```json
 { "answer": "<explanation>", "proposal": "<replacement paragraph or empty>" }
@@ -148,26 +156,37 @@ Only for single-block pending suggestions.
 
 - `proposal` empty keeps the current wording; nonempty replaces the suggestion
   for the same target and operation. No new targets, deletes or extra changes.
+- Card-based proposals use one-based change indices. The following reply
+  changes only the second card. A card discussion may focus on one pending
+  change; only its wording may be revised and other changes stay unchanged.
+
+```json
+{ "answer": "Shortened the second paragraph.", "revisions": [{"index": 2, "text": "Dawn broke."}] }
+```
+
+- An empty revisions array keeps the current proposal. Each index can appear
+  once. A deletion has no editable wording. The agent cannot retarget, change
+  kinds, add operations or write files in a proposal follow-up.
 - Follow-up turns have no Folio navigation or file tools.
 
 ## Scope signals, locks and concurrency
 
-`mark_edit_scope` is advisory and acquires locks, not edit authority.
-
-- While working, an inline command or Assistant request may call
-  `mark_edit_scope(blocks)` with complete supplied block numbers. It highlights
-  and locks those blocks. A fixed inline/Assistant target locks immediately.
-- An inline command also locks its command note anchor until its result arrives.
-- Once a proposal exists, all blocks targeted by its `changes` (or single
-  replace target) are locked.
-- Locked blocks are read-only in the editor and on the server: document
-  transactions and saves that change their kind, text or identity are rejected.
-- Accepting, rejecting, cancelling, failing or interrupting a request releases
-  its lock. Answered and dismissed requests hold no lock.
-- One agent turn runs at a time, but pending proposals do not occupy the turn.
-  Pending proposals may coexist on disjoint blocks. A new request that overlaps
-  a locked block is refused. A document-wide Assistant request is refused while
-  any block is locked.
+- `mark_edit_scope(blocks)` replaces the current claim with complete supplied
+  block numbers. An empty array releases it. Invalid or overlapping claims
+  leave the previous claim intact. Reading or selecting a block takes no lock.
+- A ready result replaces the early claim with its actual edit targets.
+  Inline command anchors remain protected. A legacy fixed revision locks
+  its explicit target immediately.
+- The editor refuses changes to locked content, marks and identity. If the
+  writer typed before observing a new claim, their save takes precedence
+  and a stale proposal becomes a conflict.
+- Accepting or rejecting one change releases that change's lock immediately;
+  remaining pending changes stay locked. When no pending changes remain, the
+  request closes as `accepted` (all accepted), `rejected` (none accepted) or
+  `adjusted` (mixed). Stopping, failing or interrupting releases all locks.
+  Stopping discussion leaves the original proposal available for review.
+- One agent turn runs at a time. Independent pending reviews can coexist.
+  The agent can read all locked passages and propose disjoint edits.
 - Locks cover exact marked/proposed blocks. A heading lock does not implicitly
   lock its section body.
 
@@ -176,6 +195,7 @@ Only for single-block pending suggestions.
 | Capability | May change manuscript? | May change project files? | Notes |
 | --- | --- | --- | --- |
 | `manuscript_outline`, `search_manuscript`, `read_passage` | No | No | Read frozen revision, paged/bounded. Complete read blocks become eligible targets. |
+| `read_editorial`, `read_decisions` | No | No | Page larger editorial collections or inspect past choices. Decision reasons remain local. |
 | `mark_edit_scope`, `list_project`, `search_project`, `read_artefact`, `search_artefact`, `read_source` | No | No | Scoped reads; Assistant and inline commands have project navigation tools by default, limited to visible project text formats. |
 | `write_artefact` | No | Create only | Relative path inside project folder; `.md`, `.txt`, `.csv`, `.tsv`, static `.svg`; collision creates numbered copy; at most 20 files per turn; not available in single-block revision requests or proposal follow-ups. |
 | `write_artefact` with `.svg` | No | New validated static image | SVG validation rejects scripts, DTD, external references, animation, images and event attributes. |
@@ -206,10 +226,17 @@ code blocks and conversation text never create files or manuscript changes.
 
 - Unknown targets, partial targets, invalid kinds, newlines, duplicate
   replace/delete targets, empty proposals and locked overlaps fail closed.
-- A changed or deleted target after proposal creation produces **Target
-  changed** / conflict and cannot be accepted.
+- A replacement accepted from the same proposal becomes the expected anchor
+  for a pending insertion. A deletion records the preceding block or start
+  of the draft. Adjacent deletions can share a gap. Original block order,
+  then proposal order, determines placement. The server returns the exact
+  committed operations to the editor without changing the frozen proposal.
+- An independent change to a target or loss of the saved gap produces
+  **Target changed** for that change. Other pending cards remain usable.
 - Rejection produces no manuscript revision and keeps the proposal record in
   history so the agent's rejected suggestions remain visible.
-- Undo and redo operate on document revisions only; they never change proposal
-  status. Undoing an accepted proposal records the reversal on that decision
-  without reopening it.
+- Undo and redo leave decided cards closed. The editor supplies the request ID
+  and acceptance revision. The server verifies the entire change or batch
+  before recording a reversal and allowing it through a sibling lock.
+  Other requests keep their locks. An undone change is excluded from the
+  applied count in History, the Assistant summary and agent context.

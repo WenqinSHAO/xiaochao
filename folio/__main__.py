@@ -111,10 +111,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/approval":
             return store.decide_approval(data)
         if self.path == "/library":
-            return store.artefacts(data)
+            return store.artefacts(data, agent.preview)
         if self.path == "/preview":
             with store.transaction() as db:
-                return preview(data, db, store.root)
+                return preview(data, db, store.root, agent.preview)
         result = store.change(data, agent.name)
         if data["op"] in ("start", "run-task", "feedback"):
             agent.start(result["run"])

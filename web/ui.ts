@@ -48,8 +48,8 @@ export function el(tag: string, text = "", cls = "") {
   n.className = cls;
   return n;
 }
-export function button(text: string, click: () => void, primary = false) {
-  const b = el("button", text, primary ? "primary" : "");
+export function button(text: string, click: () => void, primary = false): HTMLButtonElement {
+  const b = el("button", text, primary ? "primary" : "") as HTMLButtonElement;
   b.onclick = click;
   return b;
 }

@@ -1611,6 +1611,50 @@ del {
   font-size: 12px;
   color: var(--rust);
 }
+.change-card .change-card-title {
+  font-weight: 600;
+  color: var(--rust);
+}
+.change-card .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.change-card:focus {
+  outline: 2px solid var(--rust);
+  outline-offset: 2px;
+}
+.change-card:not(.pending) {
+  padding-block: 0;
+  margin-block: 5px;
+  font-size: 12px;
+}
+.change-card:not(.pending) .change-card-title {
+  color: var(--sub);
+  font-weight: 400;
+}
+.change-card.accepted {
+  border-left-color: #315e42;
+}
+.change-card.rejected {
+  opacity: 0.72;
+}
+.change-card.conflict {
+  border-left-color: #944b36;
+}
+.ProseMirror .review.document-review {
+  font: 15px/1.55 "Lato", system-ui, sans-serif;
+  white-space: normal;
+  margin: 10px 0 18px;
+}
+.document-review .decision-reason {
+  margin-top: 8px;
+}
+.proposal-summary {
+  color: var(--sub);
+  font-size: 13px;
+}
 .change-card del,
 .change-card ins,
 #timeline ins,

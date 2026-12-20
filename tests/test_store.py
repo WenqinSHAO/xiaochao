@@ -421,12 +421,23 @@ class Integrity(unittest.TestCase):
             second = start_revise("b")
             store.update(second["id"], result=dict(operation="replace", target="b", text="Two."))
             self.assertEqual([r["status"] for r in store.state()["runs"]], ["ready", "ready"])
-            for mode, target in [("revise", "a"), ("revise", "b"), ("discuss", "a"),
-                                 ("document", None)]:
+            for mode, target in [("revise", "a"), ("revise", "b")]:
                 with self.assertRaises(Invalid):
                     change("start", mode=mode, target=target, prompt="Blocked")
-            detached = change("start", mode="discuss", target=None, prompt="Question")["run"]
+            detached = change("start", mode="discuss", target="a", prompt="Question")["run"]
             store.update(detached["id"], result={"answer": "Answer"})
+            review = change("start", mode="document", target="a", prompt="Revise elsewhere")["run"]
+            self.assertEqual(len(review["context"]["pendingProposals"]), 2)
+            self.assertEqual(review["context"]["pendingProposals"][0]["changes"][0]["proposed"], "One.")
+            store.read_tool(review["id"], "read_passage", dict(number=1, offset=0))
+            with self.assertRaises(Invalid):
+                store.read_tool(review["id"], "mark_edit_scope", dict(blocks=[1]))
+            with self.assertRaises(Invalid):
+                store.update(review["id"], result=dict(answer="Conflict", changes=[
+                    dict(operation="replace", target=2, kind="p", text="Wrong.")]))
+            store.update(review["id"], result=dict(answer="Elsewhere", changes=[
+                dict(operation="replace", target=3, kind="p", text="Three.")]))
+            change("reject", id=review["id"])
             change("accept", id=first["id"], text="One.")
             doc[0]["text"] = "One."
             self.assertEqual(store.state()["runs"][0]["status"], "accepted")

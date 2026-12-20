@@ -15,7 +15,15 @@ def test_reply(run, store):
     # Exercise the same explicit write as a live tool call, separately from the reply.
     prompt = run["prompt"].casefold()
     if run.get("reviewing"):
-        followup = run["discussion"][-1]["instruction"]
+        discussion = run["discussion"][-1]
+        followup = discussion["instruction"]
+        if run.get("changes"):
+            focus = discussion.get("index")
+            revisions = [] if followup.endswith("?") else [
+                dict(index=i, text="Updated " + c["after"]["text"])
+                for i, c in enumerate(run["changes"], 1)
+                if c["after"] and (focus is None or i - 1 == focus)]
+            return dict(answer="Test reply — I reviewed these changes.", revisions=revisions)
         return dict(answer="Test reply — I kept the original meaning.",
                     proposal="" if followup.endswith("?") else "By dawn the ferry had arrived.")
     if run["mode"] == "document":
@@ -26,6 +34,12 @@ def test_reply(run, store):
                 ("what ", "which ", "how ", "why ", "who ", "where ", "when ", "does ",
                  "do ", "is ", "are ", "can ")):
             return dict(answer="Test reply — simulated discussion.", changes=[])
+        if lower == "expand the opening" and len(blocks) >= 2:
+            return dict(answer="Test proposal across two passages.", changes=[
+                dict(operation="replace", target=blocks[0]["number"], kind="p", text="Dawn broke."),
+                dict(operation="insert", target=blocks[0]["number"], kind="p", text="A bell rang."),
+                dict(operation="replace", target=blocks[1]["number"], kind="p", text="We crossed."),
+            ])
         if not blocks or "outline" in lower:
             changes = [dict(operation="insert", target=0, kind=kind, text=text) for kind, text in
                        [("h1", "The crossing"), ("h2", "Before dawn"), ("p", "A boat arrives.")]]
@@ -158,11 +172,17 @@ PROGRESS = {"item/started", "item/completed", "item/agentMessage/delta", "item/p
             "item/reasoning/textDelta", "item/mcpToolCall/progress"}
 
 
+def codex_context(run):
+    context = run["discussion"][-1]["modelContext"] if run.get("reviewing") else run["modelContext"]
+    files = run["mode"] != "revise" and not run.get("reviewing")
+    return dict(context, tools=readers(run) + ([WRITE_ARTEFACT] if files else []))
+
+
 def live_reply(run, stop, record, store):
     events = queue.Queue()
     cwd = str(store.root)
-    files = run["mode"] != "revise"
-    tools = readers(run) + ([WRITE_ARTEFACT] if files else [])
+    context = codex_context(run)
+    tools = context["tools"]
     rpc = CodexRPC(["codex", "app-server", "--stdio"], cwd, events.put)
     try:
         rpc.request("initialize", {"capabilities": {"experimentalApi": True},
@@ -171,7 +191,6 @@ def live_reply(run, stop, record, store):
         account = rpc.request("account/read", {"refreshToken": False})
         if account.get("requiresOpenaiAuth", True) and not account.get("account"):
             raise Invalid("Run codex login, then try again.")
-        context = run["discussion"][-1]["modelContext"] if run.get("reviewing") else run["modelContext"]
         thread = rpc.request("thread/start", {
             "cwd": cwd, "sandbox": "read-only", "approvalPolicy": "on-request", "ephemeral": True,
             "environments": [], "config": {"project_doc_max_bytes": 0,
@@ -179,7 +198,7 @@ def live_reply(run, stop, record, store):
             "dynamicTools": tools,
             "developerInstructions": context["developerInstructions"]})
         tid = thread["thread"]["id"]
-        record({"thread": tid, "model": thread.get("model")})
+        record({"thread": tid, "model": thread.get("model"), "modelContext": context})
         if stop.is_set():
             return
         turn = rpc.request("turn/start", {
@@ -303,6 +322,14 @@ class Agent:
             "DeepSeek" if backend == "deepseek" else "Codex")
         self.tasks = {}
         self.lock = threading.Lock()
+
+    def preview(self, run):
+        if self.delay is not None:
+            return run["modelContext"]
+        if self.backend == "deepseek":
+            from .deepseek import deepseek_context
+            return deepseek_context(run)
+        return codex_context(run)
 
     def start(self, run):
         stop = threading.Event()

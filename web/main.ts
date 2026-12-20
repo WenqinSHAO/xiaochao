@@ -4,7 +4,7 @@ import { workspace, Pin, Attachment } from "./workspace";
 import { Node } from "prosemirror-model";
 import { Decoration } from "prosemirror-view";
 import { diffWordsWithSpace } from "diff";
-import { editor, Block, Edit, Shortcut, parseShortcut } from "./editor";
+import { editor, Block, Edit, Shortcut, parseShortcut, serializeBlock } from "./editor";
 import {
   inspectContext,
   ModelContext,
@@ -19,6 +19,7 @@ import {
 import { $, el, button, details, icon } from "./ui";
 
 type Mode = "discuss" | "revise" | "document";
+type ChangeState = "pending" | "accepted" | "rejected";
 type RevisionTarget = { mode: "revise"; target: string; base: Block };
 type Discussion = {
   mode: "discuss" | "command" | "document";
@@ -33,6 +34,14 @@ type Approval = {
   params?: unknown;
   decision?: "approve" | "deny";
   decidedAt?: number;
+};
+type DecisionRecord = {
+  action: string;
+  revision: number;
+  indices?: number[];
+  at?: number;
+  reason?: string;
+  itemReasons?: Record<string, string>;
 };
 type Run = (RevisionTarget | Discussion) & {
   id: string;
@@ -67,19 +76,30 @@ type Run = (RevisionTarget | Discussion) & {
   proposal?: string;
   focus?: string[];
   changes?: Edit[];
+  itemStates?: ChangeState[];
+  itemConflicts?: boolean[];
+  itemUndone?: boolean[];
+  deletedAnchors?: Record<string, string | null>;
   selected?: number[];
   reviewing?: string;
   originalProposal?: string;
+  originalChanges?: Edit[];
   discussion?: {
     instruction: string;
-    before: string;
+    before: string | null;
+    index?: number;
+    revisions?: { index: number; text: string }[];
+    reads?: Read[];
+    webSearches?: WebAction[];
+    toolFailures?: Failure[];
     answer?: string;
     error?: string;
     proposal?: string;
     modelContext: ModelContext;
   }[];
   undone?: boolean;
-  outcomes?: { action: string; revision: number }[];
+  decisions?: DecisionRecord[];
+  outcomes?: DecisionRecord[];
   reason?: string;
   answer?: string;
   files?: { path?: string }[];
@@ -117,6 +137,8 @@ type Response = {
   rev: number;
   run?: Run;
   runs?: Run[];
+  applied?: number[];
+  committed?: Edit[];
   duplicate?: boolean;
   rejected?: boolean;
   rejection?: string;
@@ -129,6 +151,42 @@ const narrow = () => window.matchMedia("(max-width:840px)").matches;
 const active = (r: Run) => ["working", "ready", "conflict"].includes(r.status);
 const same = (b: Block | undefined, c: Block) =>
   b?.id === c.id && b.text === c.text && b.kind === c.kind;
+function changeStates(r: Run): ChangeState[] {
+  const n = r.changes?.length ?? 0;
+  if (!n) return [];
+  if (r.itemStates?.length === n) return r.itemStates;
+  if (r.selected || ["accepted", "adjusted", "rejected"].includes(r.status)) {
+    const selected = new Set(r.selected || []);
+    return r.changes!.map((_, i) => (selected.has(i) ? "accepted" : "rejected"));
+  }
+  return r.changes!.map(() => "pending");
+}
+function pendingChanges(r: Run) {
+  return changeStates(r).flatMap((state, i) => (state === "pending" ? [i] : []));
+}
+function changeConflicts(r: Run): boolean[] {
+  const n = r.changes?.length ?? 0;
+  const states = changeStates(r);
+  if (r.itemConflicts?.length === n) return r.itemConflicts;
+  return states.map((state) => state === "pending" && r.status === "conflict");
+}
+function changeConflict(r: Run, i: number) {
+  return changeStates(r)[i] === "pending" && !!changeConflicts(r)[i];
+}
+function changeUndone(r: Run, i: number) {
+  if (r.itemUndone && r.itemUndone.length === r.changes?.length) return !!r.itemUndone[i];
+  return !!r.undone && changeStates(r)[i] === "accepted";
+}
+function changeLabel(r: Run, i: number) {
+  const state = changeStates(r)[i];
+  if (state === "accepted") return changeUndone(r, i) ? "Undone" : "Accepted";
+  if (state === "rejected") return "Rejected";
+  return changeConflict(r, i) ? "Target changed" : "Pending";
+}
+function hasAnyConflict(r: Run) {
+  if (r.changes) return changeConflicts(r).some((value, i) => value && changeStates(r)[i] === "pending");
+  return r.status === "conflict" || r.overlap || touched.has(r.id);
+}
 const before = (b: Block) => b.text || "(empty paragraph)";
 const stamp = (time: number) => new Date(time * 1000).toLocaleString();
 const statusName = (s: string) =>
@@ -149,7 +207,7 @@ const statusName = (s: string) =>
 function outcome(r: Run) {
   if (r.undone) return "Undone";
   if (r.automatic) return "Inserted after countdown";
-  if (r.selected && r.changes) return "Applied " + r.selected.length + " of " + r.changes.length;
+  if (r.changes?.length && r.status !== "working") return changeCountsText(r);
   return statusName(r.status);
 }
 let side: ReturnType<typeof workspace>;
@@ -170,9 +228,12 @@ const touched = new Set<string>();
 let timer = 0,
   serial: Promise<unknown> = Promise.resolve(),
   pollTimer = 0;
-let draft: string | undefined;
+const drafts = new Map<string, string>();
+const questions = new Map<string, string>();
+const replies = new Map<string, string>();
+let observedLocks: string[] | undefined;
+let accepting: { edits?: Edit[] } | undefined;
 const reasons = new Map<string, string>();
-const choices = new Map<string, Set<number>>();
 const collapsedAnswers = new Set<string>();
 const pictureVersions = new Map<string, string | null>();
 function pictureKey(path: string) {
@@ -217,16 +278,33 @@ async function refreshPictures() {
     /* keep the last preview until the server is reachable */
   }
 }
-function reasonBox(r: Run) {
+const openResolved = new Set<string>();
+function decisionHistory(r: Run, container: HTMLElement) {
+  if (r.reason && !r.decisions?.length) container.append(el("p", "Decision note · " + r.reason));
+  const events = [...(r.decisions || []), ...(r.outcomes || [])];
+  for (const event of events.sort((a, b) => (a.at ?? 0) - (b.at ?? 0))) {
+    const items = event.indices?.map((i) => "#" + (i + 1)).join(", ");
+    const label = [event.action, items, "r" + event.revision, event.at && stamp(event.at)];
+    container.append(el("div", label.filter(Boolean).join(" · "), "meta"));
+    if (event.reason) container.append(el("p", event.reason));
+    if (event.itemReasons) {
+      for (const [i, note] of Object.entries(event.itemReasons))
+        container.append(el("p", "#" + (Number(i) + 1) + " · " + note));
+    }
+  }
+}
+function reasonBox(r: Run, index?: number) {
+  const key = questionKey(r.id, index);
   const box = document.createElement("details");
   box.className = "decision-reason";
   const entry = document.createElement("textarea");
   entry.placeholder = "What influenced your decision?";
   entry.setAttribute("aria-label", "Decision note");
   entry.maxLength = 2000;
-  entry.value = reasons.get(r.id) ?? "";
+  entry.value = reasons.get(key) ?? "";
+  box.open = !!entry.value;
   entry.oninput = () => {
-    reasons.set(r.id, entry.value);
+    reasons.set(key, entry.value);
   };
   box.append(el("summary", "Add a reason"), entry);
   return box;
@@ -312,32 +390,43 @@ function staleSupport(r: Run) {
 function runLocks(r: Run) {
   const ids = new Set<string>();
   if (!active(r)) return ids;
-  for (const id of r.focus || []) ids.add(id);
-  if (r.target) ids.add(r.target);
-  if (r.mode === "command" && r.commandId && !(r.focus || []).length) ids.add(r.commandId);
-  if (r.commandId && r.target === r.commandId) ids.add(r.commandId);
-  for (const change of r.changes || []) {
-    if (change.base?.id) ids.add(change.base.id);
-    else if (change.operation === "insert") ids.add("__start__");
+  if (r.changes) {
+    if (r.status === "working") for (const id of r.focus || []) ids.add(id);
+    const states = changeStates(r), conflicts = changeConflicts(r);
+    let pendingReady = 0;
+    for (let i = 0; i < states.length; i++) {
+      if (states[i] !== "pending" || conflicts[i]) continue;
+      pendingReady++;
+      const change = r.changes[i];
+      if (change.base?.id) ids.add(change.base.id);
+      else if (change.operation === "insert") ids.add("__start__");
+    }
+    if (r.commandId && (r.status === "working" || pendingReady)) ids.add(r.commandId);
+    return ids;
   }
+  if (r.status === "conflict") return ids;
+  if (r.status === "working") for (const id of r.focus || []) ids.add(id);
+  if (r.mode === "revise" && r.target) ids.add(r.target);
+  if (r.commandId) ids.add(r.commandId);
   return ids;
 }
-function lockedBlocks() {
+function lockedBlocks(exclude?: string) {
   const ids = new Set<string>();
-  for (const r of runs) if (active(r)) for (const id of runLocks(r)) ids.add(id);
+  for (const r of runs) if (active(r) && r.id !== exclude) for (const id of runLocks(r)) ids.add(id);
   return ids;
 }
 function observeTarget() {
+  const current = new Map(ed.get().map((b) => [b.id, b]));
   for (const r of runs) {
     if (!active(r)) continue;
-    if (r.mode === "revise" && r.target && !same(block(r.target), r.base)) touched.add(r.id);
+    if (r.mode === "revise" && !r.changes && !same(current.get(r.target), r.base)) touched.add(r.id);
     if (!r.manual && staleSupport(r)) {
       r.manual = r.staleEvidence = true;
       queueMicrotask(() => ed.refresh());
     }
   }
 }
-function changed(action: string) {
+function changed(action: string, decisionId?: string, decisionRevision?: number) {
   updateCount();
   updateReader();
   if (action === "Accepted") return;
@@ -349,10 +438,11 @@ function changed(action: string) {
       ed.refresh();
       conversation();
     });
+  observedLocks ??= [...lockedBlocks()];
   dirty = true;
   saved();
   clearTimeout(timer);
-  if (action === "Undo" || action === "Redo") void change({ op: "save", action });
+  if (action === "Undo" || action === "Redo") void change({ op: "save", action, decisionId, decisionRevision });
   else timer = window.setTimeout(() => flush(), 430);
 }
 function flush() {
@@ -363,7 +453,15 @@ function flush() {
   return serial;
 }
 // Serialize immutable snapshots. A response never replaces the live editor state.
-function change(command: { op: string; [key: string]: unknown }, snapshot = ed.get()) {
+function change(command: { op: string; [key: string]: unknown }, edits?: Edit[]) {
+  // A queued snapshot can contain fresh typing but still predate the preceding
+  // acceptance. Replay that exact transaction only if it actually committed.
+  const snapshot = ed.view.state;
+  const preceding = accepting;
+  const receipt: { edits?: Edit[] } | undefined = edits ? {} : undefined;
+  if (receipt) accepting = receipt;
+  const locks = observedLocks;
+  observedLocks = undefined;
   clearTimeout(timer);
   dirty = false;
   pending = true;
@@ -372,7 +470,7 @@ function change(command: { op: string; [key: string]: unknown }, snapshot = ed.g
   const job = serial
     .then(async (): Promise<Response | undefined> => {
       if (failed) return;
-      const input = { doc: snapshot, rev, touched: touch };
+      const input = { doc: ed.get(snapshot, preceding?.edits), rev, touched: touch, observedLocks: locks };
       let response: Response;
       try {
         response = await request("/change", { ...command, ...input });
@@ -382,7 +480,7 @@ function change(command: { op: string; [key: string]: unknown }, snapshot = ed.g
         if (
           !(error instanceof Rejected) ||
           !(command.shortcut ||
-            ["start", "run-task", "dismiss", "attach", "feedback", "accept"].includes(command.op))
+            ["start", "run-task", "dismiss", "attach", "feedback", "accept", "reject"].includes(command.op))
         )
           throw error;
         response = await request("/change", { ...input, op: "save" });
@@ -390,6 +488,8 @@ function change(command: { op: string; [key: string]: unknown }, snapshot = ed.g
         response = { ...response, rejected: true, rejection: error.message };
         if (command.op === "accept") {
           alertUser("Edit not accepted. " + error.message + " Your writing was saved.");
+        } else if (command.op === "reject") {
+          alertUser("Decision not saved. " + error.message + " Your writing was saved.");
         } else if (command.op === "start" && command.mode !== "command") {
           alertUser("Request not started. " + error.message + " Your writing was saved.");
         } else {
@@ -409,8 +509,9 @@ function change(command: { op: string; [key: string]: unknown }, snapshot = ed.g
         const index = runs.findIndex((r) => r.id === updated.id);
         if (index >= 0) runs[index] = updated;
       }
-      if (response.outcomes?.length) render();
       let runsChanged = Boolean(response.outcomes?.length);
+      const previous = runs.find((v) => v.id === response.run?.id)?.status;
+      const runningId = working()?.id;
       for (const updated of response.runs || []) {
         const index = runs.findIndex((v) => v.id === updated.id);
         if (index < 0) {
@@ -422,6 +523,11 @@ function change(command: { op: string; [key: string]: unknown }, snapshot = ed.g
             existing.status !== updated.status ||
             JSON.stringify(existing.focus) !== JSON.stringify(updated.focus) ||
             JSON.stringify(existing.approval) !== JSON.stringify(updated.approval) ||
+            JSON.stringify(existing.itemStates) !== JSON.stringify(updated.itemStates) ||
+            JSON.stringify(existing.itemConflicts) !== JSON.stringify(updated.itemConflicts) ||
+            JSON.stringify(existing.itemUndone) !== JSON.stringify(updated.itemUndone) ||
+            JSON.stringify(existing.selected) !== JSON.stringify(updated.selected) ||
+            existing.discussion?.length !== updated.discussion?.length ||
             existing.staleEvidence !== updated.staleEvidence ||
             existing.manual !== updated.manual
           )
@@ -429,20 +535,30 @@ function change(command: { op: string; [key: string]: unknown }, snapshot = ed.g
           runs[index] = updated;
         }
       }
-      if (runsChanged) render();
       const r = response.run;
+      const finished = response.runs?.find((item) => item.id === runningId && item.status !== "working");
       if (r) {
         const index = runs.findIndex((v) => v.id === r.id);
-        const previous = runs[index]?.status;
         if (index < 0) runs.push(r);
         else runs[index] = r;
-        if (!response.rejected && (command.op !== "save" || previous !== r.status)) {
-          showResult(r);
+        const applied =
+          !response.rejected &&
+          !!(response.applied?.length || (!r.changes && ["accepted", "adjusted"].includes(r.status)));
+        if (receipt && edits && applied) {
+          const actual = response.committed ?? edits;
+          receipt.edits = actual;
+          ed.applyEdits(actual, r.id, response.rev);
         }
+        if (finished && command.op === "save") {
+          showResult(finished);
+        } else if (!response.rejected && (command.op !== "save" || previous !== r.status)) {
+          showResult(r);
+        } else if (runsChanged) render();
         if (r.status === "working") poll();
-      }
-      if (command.op === "accept" && r && r.status !== "accepted" && r.status !== "adjusted")
-        response = { ...response, rejected: true };
+        if (command.op === "accept" && !applied) response = { ...response, rejected: true };
+      } else if (runsChanged) render();
+      if (historyOpen && (response.outcomes?.length || command.op === "accept" || command.op === "reject"))
+        void historyView(true).catch((e) => alertUser(e.message));
       return response;
     })
     .catch((err) => {
@@ -451,6 +567,7 @@ function change(command: { op: string; [key: string]: unknown }, snapshot = ed.g
       return undefined;
     })
     .finally(() => {
+      if (receipt) accepting = undefined;
       if (serial === job) pending = false;
       saved();
     });
@@ -474,13 +591,11 @@ function showResult(r: Run) {
   if (!busy) advanceBatch(r);
 }
 function advanceBatch(r: Run) {
-  if (active(r) || working() || failed || busy) return;
-  if (r.status === "cancelled" || r.status === "failed") {
-    batch = [];
-    return;
-  }
+  if (working() || failed || busy) return;
+  if (r.status === "cancelled" || r.status === "failed") batch = [];
   batch = batch.filter((id) => queued().some((task) => task.id === id));
-  const next = batch[0] || queued().find((task) => task.shortcut === "now")?.id;
+  // Legacy manual batches pause for review. Immediate commands use the free turn.
+  const next = queued().find((task) => task.shortcut === "now")?.id || (!active(r) && batch[0]);
   if (next) void runTask(next);
 }
 
@@ -640,7 +755,9 @@ function openPanel(show: boolean, history = false) {
   if (show && !historyOpen) log.scrollTop = log.scrollHeight;
 }
 function pendingProposals() {
-  return runs.some((r) => active(r) && runLocks(r).size > 0);
+  return runs.some(
+    (r) => active(r) && (runLocks(r).size > 0 || (!!r.changes && pendingChanges(r).length > 0)),
+  );
 }
 function compose() {
   const w = working(),
@@ -661,14 +778,10 @@ function compose() {
   $("#compose").hidden = historyOpen || !!w;
   $("#pending-notice").hidden = !blocked;
   $("#pending-notice").textContent = blocked
-    ? "Pending proposals on the document. Assistant can answer and research, but cannot propose document changes until they are resolved."
+    ? "You can discuss pending proposals or request changes to other paragraphs."
     : "";
-  $("#scope").textContent = blocked
-    ? "Answer and research only while proposals are pending"
-    : "Draft · project files · notes";
-  prompt.placeholder = blocked
-    ? "Ask or research while proposals are pending…"
-    : "Ask, research, or review the draft…";
+  $("#scope").textContent = "Draft · project files · notes";
+  prompt.placeholder = "Ask, research, or review the draft…";
   $<HTMLButtonElement>("#send").disabled =
     busy || !!w || !prompt.value.trim() || failed;
 }
@@ -676,16 +789,13 @@ async function start() {
   if (busy || working() || failed || !prompt.value.trim()) return;
   const instruction = prompt.value.trim();
   const selection = ed.selectionContext();
-  const blocked = pendingProposals();
   alertUser();
   busy = true;
   compose();
-  touched.clear();
-  draft = undefined;
   const response = await change({
     op: "start",
-    mode: blocked ? "discuss" : "document",
-    target: blocked ? null : selection.blockId,
+    mode: "document",
+    target: selection.blockId,
     selection: selection.text || undefined,
     prompt: instruction,
     ...assistantAccess,
@@ -700,98 +810,165 @@ async function start() {
 function conflict(r: Run) {
   return r.status === "conflict" || r.overlap || touched.has(r.id);
 }
-async function decide(r: Run, op: string, text?: string, selected?: number[]) {
+function questionKey(runId: string, index?: number) {
+  return index === undefined ? runId : `${runId}:${index}`;
+}
+function clearQuestions(runId: string, index?: number) {
+  if (index === undefined) {
+    questions.delete(runId);
+    for (const key of [...questions.keys()]) if (key.startsWith(runId + ":")) questions.delete(key);
+  } else questions.delete(questionKey(runId, index));
+}
+async function decide(
+  r: Run,
+  op: string,
+  text?: string,
+  selected?: number[],
+  index?: number,
+) {
   const live = runs.find((item) => item.id === r.id);
   if (busy || failed || ed.view.composing || !live || !active(live)) return;
   const snapshot = ed.get();
+  const states = live.changes ? changeStates(live) : [];
+  const conflicts = live.changes ? changeConflicts(live) : [];
   let chosen: Edit[] | undefined;
-  if (op === "accept" && r.changes) {
-    if (r.status !== "ready" || !selected?.length) return;
-    if (r.changes.some((c) => c.base && !same(block(c.base.id), c.base)))
-      return alertUser("A target changed. Review the current draft.");
-    chosen = r.changes.filter((_, i) => selected.includes(i));
-    if (
-      chosen.filter((c) => c.operation === "delete").length === snapshot.length &&
-      !chosen.some((c) => c.operation === "insert")
-    )
-      return alertUser("Keep at least one block.");
-    busy = true;
+  if (op === "accept" && live.changes) {
+    if (selected?.length) {
+      if (selected.some((i) => states[i] !== "pending" || conflicts[i])) {
+        alertUser("A target changed. Review the current draft.");
+        return;
+      }
+      const ordered = [...new Set(selected)].sort((a, b) => a - b);
+      chosen = ordered.map((i) => live.changes![i]);
+      if (
+        chosen.filter((c) => c.operation === "delete").length === snapshot.length &&
+        !chosen.some((c) => c.operation === "insert")
+      ) {
+        alertUser("Keep at least one block.");
+        return;
+      }
+    } else if (index !== undefined) {
+      if (states[index] !== "pending") return;
+      if (conflicts[index]) {
+        alertUser("The target changed. Reject this change or review the current draft.");
+        return;
+      }
+      chosen = [live.changes![index]];
+      if (chosen[0].operation === "delete" && snapshot.length === 1) {
+        alertUser("Keep at least one block.");
+        return;
+      }
+    } else return;
   } else if (op === "accept") {
-    if (r.mode !== "revise") return;
-    if (conflict(r) || !same(block(r.target), r.base)) return;
-    if (!text?.trim() || /[\r\n]/.test(text) || (!r.insertId && text === r.base.text)) {
+    if (live.mode !== "revise") return;
+    if (conflict(live) || !same(block(live.target), live.base)) return;
+    if (!text?.trim() || /[\r\n]/.test(text) || (!live.insertId && text === live.base.text)) {
       alertUser("Use a single paragraph with new wording.");
       return;
     }
-    busy = true;
-  } else busy = true;
+    chosen = [{
+      operation: live.insertId ? "insert" : "replace",
+      number: 0,
+      base: live.base,
+      after: { id: live.insertId || live.target, kind: live.insertId ? "p" : live.base.kind, text },
+    }];
+  }
+  busy = true;
   if (op === "cancel") batch = [];
   alertUser();
+  const key = questionKey(r.id, index);
+  const itemReasons = live.changes && index === undefined
+    ? Object.fromEntries(pendingChanges(live).flatMap((i) => {
+        const note = reasons.get(questionKey(r.id, i));
+        return note?.trim() ? [[i, note]] : [];
+      }))
+    : undefined;
   const response = await change(
-    { op, id: r.id, text, selected, reason: reasons.get(r.id) },
-    snapshot,
+    { op, id: r.id, text, selected, index, reason: reasons.get(key), itemReasons },
+    chosen,
   );
-  const accepted =
-    response &&
+  const applied =
+    !!response &&
     !response.rejected &&
-    response.run &&
-    (response.run.status === "accepted" || response.run.status === "adjusted");
-  if (op === "accept" && accepted) {
-    try {
-      if (r.changes && chosen) {
-        ed.applyEdits(chosen);
-      } else if (r.mode === "revise" && text) {
-        if (r.insertId) ed.insertAfter(r.target, r.insertId, text);
-        else ed.replace(r.target, text);
-        ed.view.focus();
-      }
-    } catch {
-      failed = true;
-      alertUser("The edit was saved, but the editor could not show it. Reload to continue.");
-    }
-  } else if (op === "accept" && !accepted && !failed && response && !response.rejection) {
+    !!response.run &&
+    (!!response.applied?.length ||
+      (op === "accept" && !response.run.changes &&
+        ["accepted", "adjusted"].includes(response.run.status)));
+  if (op === "accept" && !applied && !failed && response && !response.rejection) {
+    const changed = response.run?.status === "conflict" ||
+      (index !== undefined && live.changes && conflicts[index]);
     alertUser(
-      response.run?.status === "conflict"
+      changed
         ? "The target changed. Review the current draft."
         : "The edit was not accepted. Review the request.",
     );
   }
-  if (op !== "cancel" && !(op === "accept" && !accepted)) {
-    reasons.delete(r.id);
-    choices.delete(r.id);
-  }
   busy = false;
-  if (op !== "accept" || accepted) draft = undefined;
+  if (applied || (op === "reject" && response?.run && !response.rejected)) {
+    reasons.delete(key);
+    for (const i of Object.keys(itemReasons ?? {})) reasons.delete(questionKey(r.id, Number(i)));
+    if (index !== undefined) clearQuestions(r.id, index);
+    else {
+      drafts.delete(r.id);
+      clearQuestions(r.id);
+    }
+  }
   render();
   const decided = runs.find((run) => run.id === r.id);
+  if (decided && !active(decided)) touched.delete(decided.id);
   if (decided) advanceBatch(decided);
 }
-function transcript(r: Run, container: HTMLElement) {
+function transcript(r: Run, container: HTMLElement, index?: number | null) {
+  if (r.originalChanges && index === undefined)
+    container.append(details("Original proposal", r.originalChanges
+      .map((c, i) => (i + 1) + ". " + (c.after?.text ?? "Delete " + c.base?.text)).join("\n")));
   for (const turn of r.discussion || []) {
+    if (index === null && turn.index !== undefined) continue;
+    if (typeof index === "number" && turn.index !== index) continue;
     const row = el("div", "", "proposal-turn");
     row.append(el("strong", turn.instruction), el("p", turn.answer || turn.error || "Working…"));
     if (turn.proposal) row.append(el("blockquote", turn.proposal));
+    for (const item of turn.revisions ?? [])
+      row.append(el("blockquote", item.index + ". " + item.text));
     row.append(
       button("View discussion context", () =>
-        inspectContext(turn.modelContext, "discussion", r.adapter, r.baseRev),
+        inspectContext(turn.modelContext, "discussion", r.adapter, r.baseRev, undefined, [],
+          turn.reads, [], turn.toolFailures, turn.webSearches),
       ),
     );
     container.append(row);
   }
 }
-function discussEdit(r: Run, area: HTMLElement) {
+function discussEdit(r: Run, area: HTMLElement, focus = true, index?: number) {
   if (area.querySelector(".proposal-question")) return;
+  const key = questionKey(r.id, index);
   const box = el("div", "", "follow-up proposal-question");
   const input = document.createElement("textarea");
-  input.placeholder = "Ask about this wording or suggest a change…";
+  input.placeholder =
+    index === undefined ? "Ask about this wording or suggest a change…" : "Ask about this change or suggest new wording…";
   input.setAttribute("aria-label", "Discuss suggestion");
+  input.value = questions.get(key) ?? "";
+  input.oninput = () => questions.set(key, input.value);
+  const close = () => {
+    questions.delete(key);
+    box.remove();
+  };
   input.maxLength = 12000;
   const send = async () => {
     const live = runs.find((item) => item.id === r.id);
     if (!input.value.trim() || busy || failed || !live || !active(live)) return;
     if (working()) return alertUser("Wait for the active turn to finish.");
     busy = true;
-    await change({ op: "feedback", id: r.id, prompt: input.value.trim() });
+    const response = await change({
+      op: "feedback",
+      id: r.id,
+      prompt: input.value.trim(),
+      ...(index === undefined ? {} : { index }),
+    });
+    if (response?.run?.reviewing) {
+      questions.delete(key);
+      close();
+    }
     busy = false;
     render();
   };
@@ -803,21 +980,22 @@ function discussEdit(r: Run, area: HTMLElement) {
     }
     if (e.key === "Escape") {
       e.stopPropagation();
-      box.remove();
+      close();
     }
   };
   box.append(
     input,
     button("Send", send, true),
-    button("Close", () => box.remove()),
+    button("Close", close),
   );
   area.append(box);
-  input.focus();
+  if (focus) input.focus();
 }
 function compare(r: Run & RevisionTarget, b: Block) {
   const area = el("div", "", "review");
   area.contentEditable = "false";
   area.setAttribute("role", "group");
+  area.dataset.review = r.id;
   area.setAttribute("aria-label", "Review suggestion");
   const actions = el("div", "", "actions");
   if (conflict(r) || !same(b, r.base)) {
@@ -853,6 +1031,7 @@ function compare(r: Run & RevisionTarget, b: Block) {
     }
     if (r.staleEvidence)
       area.append(el("p", "Supporting text changed. Review before inserting.", "meta"));
+    const draft = drafts.get(r.id);
     if (draft === undefined) {
       const proposal = el("div");
       const diff = el("details");
@@ -880,9 +1059,9 @@ function compare(r: Run & RevisionTarget, b: Block) {
         button("Discuss", () => discussEdit(r, area)),
         button("Accept", () => decide(r, "accept", r.proposal), true),
         button("Edit", () => {
-          draft = r.proposal;
+          drafts.set(r.id, r.proposal!);
           ed.refresh();
-          $<HTMLTextAreaElement>(".review textarea")?.focus();
+          document.querySelector<HTMLTextAreaElement>(`[data-review="${r.id}"] textarea`)?.focus();
         }),
       );
     } else {
@@ -891,13 +1070,13 @@ function compare(r: Run & RevisionTarget, b: Block) {
       input.setAttribute("aria-label", "Edit proposal");
       input.value = draft;
       input.oninput = () => {
-        draft = input.value;
+        drafts.set(r.id, input.value);
       };
       area.append(input);
       actions.append(
         button("Accept edit", () => decide(r, "accept", input.value), true),
         button("Reset", () => {
-          draft = undefined;
+          drafts.delete(r.id);
           ed.refresh();
         }),
       );
@@ -906,6 +1085,7 @@ function compare(r: Run & RevisionTarget, b: Block) {
     actions.append(button("Reject", () => decide(r, "reject")));
   }
   area.append(actions);
+  if (questions.has(r.id) && !conflict(r)) discussEdit(r, area, false);
   return area;
 }
 async function removeNote(id: string, task?: Run) {
@@ -925,6 +1105,8 @@ function followUp(r: Run) {
   input.maxLength = 12000;
   input.placeholder = "Reply to this answer…";
   input.setAttribute("aria-label", "Follow-up");
+  input.value = replies.get(r.id) ?? "";
+  input.oninput = () => replies.set(r.id, input.value);
   const send = () => {
     const instruction = input.value.trim();
     if (!instruction || busy || failed || working()) return;
@@ -934,6 +1116,7 @@ function followUp(r: Run) {
     if (e.isComposing) return;
     if (e.key === "Escape") {
       e.stopPropagation();
+      replies.delete(r.id);
       box.remove();
       ed.view.focus();
     }
@@ -967,6 +1150,12 @@ function inlineNote(id: string, task: Run | undefined, targetExists: boolean, ac
   if (task && !active(task) && task.status !== "queued") {
     const record = document.createElement("details");
     record.className = "resolved-command";
+    record.open = openResolved.has(task.id);
+    record.ontoggle = () => {
+      if (!record.isConnected) return;
+      if (record.open) openResolved.add(task.id);
+      else openResolved.delete(task.id);
+    };
     const label = task.undone
       ? "Undone"
       : task.answer && !task.proposal && !task.changes
@@ -989,11 +1178,12 @@ function inlineNote(id: string, task: Run | undefined, targetExists: boolean, ac
       record.append(reply);
     }
     if (task.changes) {
+      transcript(task, record);
       for (const [idx, c] of task.changes.entries()) {
         record.append(
           el(
             "p",
-            (task.selected?.includes(idx) ? "Applied" : "Not applied") +
+            "#" + (idx + 1) + " · " + changeLabel(task, idx) +
               " · " +
               c.operation +
               (c.number === "here"
@@ -1023,11 +1213,9 @@ function inlineNote(id: string, task: Run | undefined, targetExists: boolean, ac
       }
       record.append(prior, el("div", task.prompt, "follow-up-prompt"));
     }
-    if (task.reason) record.append(el("p", task.reason));
-    for (const outcomeItem of task.outcomes || [])
-      record.append(el("small", outcomeItem.action + " · r" + outcomeItem.revision + " "));
+    decisionHistory(task, record);
     const inside = el("div", "", "note-actions");
-    if (task.answer && !working())
+    if (task.status === "answered" && task.answer && !working())
       inside.append(
         button("Reply", () => {
           if (!record.querySelector(".follow-up")) record.append(followUp(task));
@@ -1066,51 +1254,6 @@ function inlineNote(id: string, task: Run | undefined, targetExists: boolean, ac
     }
   }
   if (task) {
-    if (task.changes && !active(task)) {
-      const record = details(
-        task.undone ? "Undone · show decision" : outcome(task) + " · show decision",
-        task.prompt,
-      );
-      record.className = "resolved-edit";
-      for (const [idx, c] of task.changes.entries()) {
-        record.append(
-          el(
-            "p",
-            (task.selected?.includes(idx) ? "Applied" : "Not applied") +
-              " · " +
-              c.operation +
-              (c.number === "here"
-                ? " · at command"
-                : c.number
-                  ? " · block " + c.number
-                  : " · start of draft"),
-          ),
-        );
-        if (c.base && c.operation !== "insert") record.append(el("del", c.base.text), el("br"));
-        if (c.after) record.append(el("ins", c.after.text), el("br"));
-      }
-      if (task.reason) record.append(el("p", task.reason));
-      for (const outcomeItem of task.outcomes || [])
-        record.append(el("small", outcomeItem.action + " · r" + outcomeItem.revision + " "));
-      area.append(record);
-    }
-    if (task.proposal && !active(task)) {
-      const record = details(
-        task.undone ? "Undone · show decision" : statusName(task.status) + " · show decision",
-        task.prompt,
-      );
-      record.className = "resolved-edit";
-      record.append(
-        el("p", "Original suggestion"),
-        el("blockquote", task.originalProposal || task.proposal),
-      );
-      transcript(task, record);
-      if (task.final) record.append(el("p", "Accepted wording"), el("blockquote", task.final));
-      if (task.reason) record.append(el("p", task.reason));
-      for (const outcome of task.outcomes || [])
-        record.append(el("small", outcome.action + " · r" + outcome.revision + " "));
-      area.append(record);
-    }
     if (task.deferred && task.status === "queued")
       area.append(el("div", task.deferred.text, "deferred-task"));
     if (task.parentId) {
@@ -1142,7 +1285,7 @@ function inlineNote(id: string, task: Run | undefined, targetExists: boolean, ac
         answer.append(el("summary", "Answer"), reply);
         area.append(answer);
       } else area.append(reply);
-      if (task.answer && !working() && !active(task))
+      if (task.status === "answered" && task.answer && !working())
         actions.append(
           button("Reply", () => {
             area.querySelector("details.answer-thread")?.setAttribute("open", "");
@@ -1164,7 +1307,7 @@ function inlineNote(id: string, task: Run | undefined, targetExists: boolean, ac
       area.append(progress(task));
       actions.append(button("Stop", () => decide(task, "cancel")));
     } else if (active(task) && task.changes) {
-      documentReview(task, area, actions);
+      renderChangeReview(task, area, actions);
     } else if (active(task) && task.mode === "revise") {
       if (!targetExists) {
         area.append(details("Target deleted · suggested wording", task.proposal!));
@@ -1175,7 +1318,7 @@ function inlineNote(id: string, task: Run | undefined, targetExists: boolean, ac
     }
     actions.append(savedContext(task));
   }
-  if (!sources && (!task || task.shortcut === "note") && !working()) {
+  if (!sources && (!task || (task.shortcut === "note" && !active(task))) && !working()) {
     const propose = button("Propose edit", () => {
       const instruction = block(id)?.text.trim();
       if (!instruction) return alertUser("Write an editorial note first.");
@@ -1212,14 +1355,32 @@ function previewPicture(ref: { path: string; alt: string }) {
     });
   return figure;
 }
+function runStateKey(r: Run) {
+  return [
+    r.id,
+    r.status,
+    r.undone ? 1 : 0,
+    r.selected?.join(",") || "",
+    (r.itemStates || []).join(","),
+    (r.itemConflicts || []).map((value) => (value ? 1 : 0)).join(","),
+    (r.itemUndone || []).map((value) => (value ? 1 : 0)).join(","),
+    r.reviewing || "",
+    r.discussion?.length || 0,
+  ].join(":");
+}
 function decorations(doc: Node) {
   const out: Decoration[] = [];
   const activeList = runs.filter(active);
   const w = working();
   const proposed = new Set<string>();
   for (const run of activeList) {
-    if (run.status === "working") continue;
-    for (const change of run.changes || []) if (change.base?.id) proposed.add(change.base.id);
+    if (!run.changes) continue;
+    const states = changeStates(run), conflicts = changeConflicts(run);
+    for (let i = 0; i < run.changes.length; i++) {
+      if (states[i] !== "pending" || conflicts[i]) continue;
+      const change = run.changes[i];
+      if (change.base?.id) proposed.add(change.base.id);
+    }
   }
   let marked = new Set<string>();
   let near: string | undefined;
@@ -1251,7 +1412,7 @@ function decorations(doc: Node) {
       );
   });
   const commands = new Map(runs.filter((x) => x.commandId).map((x) => [x.commandId, x]));
-  const activeKey = activeList.map((run) => `${run.id}:${run.status}`).join(",");
+  const activeKey = activeList.map(runStateKey).join(",");
   doc.forEach((node, pos) => {
     if (node.attrs.kind === "p" && node.textContent.startsWith("![")) {
       const ref = picture(node.textContent);
@@ -1284,13 +1445,11 @@ function decorations(doc: Node) {
         ? "Undone"
         : task.automatic
           ? "Inserted"
-          : task.status === "answered"
-            ? "Answered"
-            : statusName(task.status);
+          : outcome(task);
       out.push(
         Decoration.node(pos, pos + node.nodeSize, {
           class:
-            (task.proposal || task.answer) && !active(task)
+            (task.proposal || task.answer || task.changes?.length) && !active(task)
               ? "command-note resolved"
               : "command-note",
           "data-status": task.shortcut === "note" ? "Editorial note · " + label : label,
@@ -1308,9 +1467,7 @@ function decorations(doc: Node) {
           id,
           sourceNotes.has(id),
           action,
-          task?.id,
-          task?.status,
-          task?.undone,
+          task ? runStateKey(task) : "",
           task?.target,
           task?.approval?.id,
           task?.approval?.decision,
@@ -1324,13 +1481,48 @@ function decorations(doc: Node) {
       }),
     );
   });
+  // Keep command reviews local. In Assistant reviews, co-locate only
+  // changes sharing an anchor, in the order they were proposed.
+  const positions = new Map<string, number>();
+  doc.forEach((node, pos) => positions.set(node.attrs.id, pos + node.nodeSize));
+  for (const r of activeList) {
+    if (!r.changes || r.status === "working" || (r.commandId && positions.has(r.commandId))) continue;
+    const groups = new Map<number, number[]>();
+    r.changes.forEach((change, i) => {
+      // A sibling may have removed the target. Display the group at
+      // the gap recorded by the server, or at the top for missing targets.
+      let id = change.base?.id;
+      const visited = new Set<string>();
+      while (id && !positions.has(id) && !visited.has(id)) {
+        visited.add(id);
+        id = r.deletedAnchors?.[id] ?? undefined;
+      }
+      const anchor = id ? positions.get(id) ?? 0 : 0;
+      if (!groups.has(anchor)) groups.set(anchor, []);
+      groups.get(anchor)!.push(i);
+    });
+    const states = changeStates(r);
+    const key = runStateKey(r);
+    for (const [anchor, indices] of groups) {
+      if (!indices.some((i) => states[i] === "pending")) continue;
+      out.push(
+        Decoration.widget(anchor, () => assistantReview(r, indices), {
+          key: ["document", key, indices.join(","), w?.id].join(":"),
+          side: -1,
+          stopEvent: () => true,
+          ignoreSelection: true,
+        }),
+      );
+    }
+  }
   for (const r of activeList) {
     if (r.mode !== "revise") continue;
-    if (busy && r.status !== "working") continue;
+    if (r.changes) continue;
     doc.forEach((n, pos) => {
       if (n.attrs.id !== r.target) return;
       const isWorking = r.status === "working";
-      const changed = conflict(r) || n.textContent !== r.base.text || n.attrs.kind !== r.base.kind;
+      const text = serializeBlock(n);
+      const changed = conflict(r) || text !== r.base.text || n.attrs.kind !== r.base.kind;
       const end = pos + n.nodeSize;
       if (!changed)
         out.push(
@@ -1343,15 +1535,15 @@ function decorations(doc: Node) {
         out.push(
           Decoration.widget(
             end,
-            () => compare(r, { kind: n.attrs.kind, id: r.target, text: n.textContent }),
+            () => compare(r, { kind: n.attrs.kind, id: r.target, text }),
             {
               key: [
                 r.id,
                 n.attrs.kind,
                 changed,
-                changed ? n.textContent : "",
+                changed ? text : "",
                 r.staleEvidence,
-                draft !== undefined,
+                drafts.has(r.id),
               ].join(":"),
               side: -1,
               stopEvent: () => true,
@@ -1366,7 +1558,7 @@ function decorations(doc: Node) {
 function jump(r: Run & RevisionTarget) {
   if (narrow()) openPanel(false);
   ed.jump(r.target);
-  $("#editor .review")?.scrollIntoView({ block: "center" });
+  document.querySelector(`[data-review="${r.id}"]`)?.scrollIntoView({ block: "center" });
 }
 function savedContext(r: Run) {
   const context = r.modelContext;
@@ -1378,7 +1570,7 @@ function savedContext(r: Run) {
   const link = button("View context · r" + r.baseRev, () => {
     const saved = runs.find((item) => item.id === r.id) ?? r;
     return inspectContext(
-      context,
+      saved.modelContext ?? context,
       r.mode,
       r.adapter,
       r.baseRev,
@@ -1412,16 +1604,13 @@ async function submitShortcut(
   parentId?: string,
 ) {
   const { kind, commandId, instruction } = command;
-  const queue = kind === "todo" || !!working() || busy;
-  if (kind === "source" && queue) return alertUser("Finish the open request or use @todo.");
-  if (!queue) {
-    busy = true;
-    draft = undefined;
-    touched.clear();
-  }
+  const queue = kind === "todo" || !!working() || busy ||
+    (kind === "now" && !parentId && queued().some((task) => task.shortcut === "now"));
+  if (kind === "source" && queue) return alertUser("Finish the open request first.");
+  if (!queue) busy = true;
   alertUser();
 
-  await change({
+  const result = await change({
     op: queue ? "queue" : "start",
     mode: "command",
     shortcut: kind,
@@ -1431,6 +1620,7 @@ async function submitShortcut(
     projectAccess: true,
     prompt: instruction,
   });
+  if (parentId && result?.run && !result.rejected) replies.delete(parentId);
   if (!queue) busy = false;
   ed.refresh();
   if (queue && kind === "now" && !working() && !busy && !failed) {
@@ -1442,8 +1632,6 @@ async function runTask(id: string) {
   if (working() || busy || failed) return;
   busy = true;
   compose();
-  touched.clear();
-  draft = undefined;
   await change({ op: "run-task", id });
   busy = false;
   if (failed) batch = [];
@@ -1532,63 +1720,116 @@ function taskList() {
   }
 }
 
-function documentReview(r: Run, row: HTMLElement, actions: HTMLElement) {
-  const selected = choices.get(r.id) ?? new Set((r.changes || []).map((_, i) => i));
-  choices.set(r.id, selected);
-  const accept = button(
-    "Apply selected",
-    () => decide(r, "accept", undefined, [...selected]),
-    true,
-  ) as HTMLButtonElement;
-  accept.disabled = !selected.size;
-  const hasConflict = conflict(r);
-  if (hasConflict)
-    row.append(el("p", "A target changed. Discard and request edits on the current draft."));
-  (r.changes || []).forEach((c, i) => {
-    const card = el("div", "", "change-card");
-    const toggle = document.createElement("input");
-    toggle.type = "checkbox";
-    toggle.checked = selected.has(i);
-    toggle.disabled = hasConflict;
-    toggle.onchange = () => {
-      if (toggle.checked) selected.add(i);
-      else selected.delete(i);
-      accept.disabled = !selected.size;
-    };
-    const label = el("label");
-    label.append(
-      toggle,
-      document.createTextNode(
-        c.operation +
-          (c.number === "here"
-            ? " · at command"
-            : c.number
-              ? " · block " + c.number
-              : " · start of draft") +
-          " · " +
-          (c.after?.kind || c.base?.kind),
-      ),
+function changeCountsText(r: Run) {
+  const states = changeStates(r);
+  const accepted = states.filter((state) => state === "accepted").length;
+  const rejected = states.filter((state) => state === "rejected").length;
+  const pending = states.filter((state) => state === "pending").length;
+  const undone = states.filter((state, i) => state === "accepted" && changeUndone(r, i)).length;
+  const conflicts = changeConflicts(r).filter((value, i) => value && states[i] === "pending").length;
+  const parts: string[] = [];
+  if (pending) parts.push(pending + " pending");
+  if (conflicts) parts.push(conflicts + " target changed");
+  if (accepted > undone) parts.push(accepted - undone + " accepted");
+  if (rejected) parts.push(rejected + " rejected");
+  if (undone) parts.push(undone + " undone");
+  return parts.join(" · ");
+}
+function reviewCard(r: Run, i: number, change: Edit) {
+  const state = changeStates(r)[i];
+  const conflicted = state === "pending" && changeConflict(r, i);
+  const card = el(
+    "div",
+    "",
+    "change-card " + state + (conflicted ? " conflict" : ""),
+  );
+  card.dataset.changeIndex = String(i);
+  const description =
+    "#" + (i + 1) + " · " + change.operation +
+    (change.number === "here"
+      ? " · at command"
+      : change.number
+        ? " · block " + change.number
+        : " · start of draft") +
+    " · " +
+    (change.after?.kind || change.base?.kind || "");
+  card.append(el("div", changeLabel(r, i) + " · " + description, "change-card-title"));
+  if (state !== "pending") return card;
+  card.tabIndex = -1;
+  if (change.base && !conflicted && !(r.deletedAnchors && change.base.id in r.deletedAnchors)) {
+    card.append(
+      button("Locate", () => {
+        if (narrow()) openPanel(false);
+        ed.jump(change.base!.id);
+      }),
     );
-    card.append(label);
-    if (c.base) {
-      card.append(
-        button("Locate", () => {
-          if (narrow()) openPanel(false);
-          ed.jump(c.base!.id);
-        }),
-      );
-      if (c.operation !== "insert") card.append(el("del", c.base.text));
-    }
-    if (c.after) {
-      card.append(el("ins", c.after.text));
-      const ref = c.after.kind === "p" && picture(c.after.text);
-      if (ref) card.append(previewPicture(ref));
-    }
-    row.append(card);
-  });
-  row.append(reasonBox(r));
-  if (!hasConflict) actions.append(accept);
-  actions.append(button("Reject all", () => decide(r, "reject")));
+  }
+  if (change.base && change.operation !== "insert") card.append(el("del", change.base.text));
+  if (change.after) {
+    card.append(el("ins", change.after.text));
+    const ref = change.after.kind === "p" && picture(change.after.text);
+    if (ref) card.append(previewPicture(ref));
+  }
+  if (conflicted)
+    card.append(el("p", "Target changed. Reject this change or request edits on the current draft.", "meta"));
+  const actions = el("div", "", "actions");
+  const discuss = button("Discuss", () => discussEdit(r, card, true, i));
+  const accept = button("Accept", () => decide(r, "accept", undefined, undefined, i), true);
+  const reject = button("Reject", () => decide(r, "reject", undefined, undefined, i));
+  discuss.disabled = conflicted || !!working();
+  accept.disabled = conflicted;
+  actions.append(discuss, accept, reject);
+  if (!r.commandId && pendingChanges(r).length > 1)
+    actions.append(
+      button("Previous", () => locateReview(r, card, -1)),
+      button("Next", () => locateReview(r, card, 1)),
+    );
+  card.append(reasonBox(r, i), actions);
+  if (questions.has(questionKey(r.id, i)) && !conflicted) discussEdit(r, card, false, i);
+  transcript(r, card, i);
+  return card;
+}
+function batchActions(r: Run, actions: HTMLElement) {
+  const pending = pendingChanges(r);
+  const conflicts = changeConflicts(r);
+  const applyAll = button("Apply all remaining", () => decide(r, "accept", undefined, pending), true);
+  applyAll.disabled = !pending.length || pending.some((i) => conflicts[i]);
+  actions.append(applyAll, button("Reject all remaining", () => decide(r, "reject")));
+}
+function renderChangeReview(r: Run, container: HTMLElement, actions: HTMLElement) {
+  transcript(r, container, null);
+  (r.changes || []).forEach((change, i) => container.append(reviewCard(r, i, change)));
+  batchActions(r, actions);
+}
+function assistantReview(r: Run, indices: number[]) {
+  const box = el("div", "", "review document-review");
+  box.contentEditable = "false";
+  box.dataset.documentReview = r.id;
+  box.setAttribute("role", "group");
+  box.setAttribute("aria-label", "Proposed changes");
+  for (const i of indices) box.append(reviewCard(r, i, r.changes![i]));
+  return box;
+}
+function locateReview(r: Run, from?: HTMLElement, direction = 1) {
+  if (narrow()) openPanel(false);
+  const cards = Array.from(document.querySelectorAll<HTMLElement>(
+    `[data-document-review="${r.id}"] .change-card.pending`,
+  ));
+  if (cards.length) {
+    const index = from ? (cards.indexOf(from) + direction + cards.length) % cards.length : 0;
+    cards[index].focus({ preventScroll: true });
+    cards[index].scrollIntoView({ block: "center" });
+    return;
+  }
+  const pending = pendingChanges(r);
+  const target = pending.map((i) => r.changes![i].base?.id).find((id) => id && block(id));
+  if (target) ed.jump(target);
+  else ed.view.focus();
+}
+function assistantProposalSummary(r: Run, row: HTMLElement, actions: HTMLElement) {
+  row.append(el("p", "Proposal · " + changeCountsText(r), "proposal-summary"));
+  actions.append(button("Review in document", () => locateReview(r), true));
+  batchActions(r, actions);
 }
 function conversation() {
   targetMissing = runs.some(
@@ -1619,10 +1860,15 @@ function conversation() {
       el("div", (r.shortcut ? "@" + r.shortcut + " " : "") + r.prompt, "request"),
       savedContext(r),
     );
-    const changed = active(r) && conflict(r);
-    row.append(el("strong", r.adapter + " · " + (changed ? "Target changed" : outcome(r))));
+    const changed = active(r) && hasAnyConflict(r);
+    const status = r.changes?.length ? (active(r) ? statusName(r.status) : "Reviewed") : outcome(r);
+    row.append(el("strong", r.adapter + " · " + (changed ? "Target changed" : status)));
 
     if (r.answer || r.error) row.append(agentResponse(r, "reply"));
+    if (r.changes?.length && !active(r)) {
+      row.append(el("p", "Proposal · " + changeCountsText(r), "meta"));
+      transcript(r, row);
+    }
     if (r.proposal && !active(r)) {
       const record = details("Original suggestion", r.originalProposal || r.proposal);
       transcript(r, record);
@@ -1638,7 +1884,7 @@ function conversation() {
         if (r.approval) row.append(approvalBox(r)!);
         row.append(progress(r));
       } else if (r.changes) {
-        documentReview(r, row, actions);
+        assistantProposalSummary(r, row, actions);
       } else if (r.mode === "revise" && block(r.target)) {
         actions.append(button("Review in document", () => jump(r), true));
       } else {
@@ -1674,18 +1920,24 @@ function render() {
   conversation();
   compose();
 }
-async function historyView() {
-  if (historyOpen) {
+let historyRequest = 0;
+async function historyView(refresh = false) {
+  const requestId = ++historyRequest;
+  if (historyOpen && !refresh) {
     openPanel(false);
     return;
   }
-  await flush();
+  if (!refresh) await flush();
   const data: State = await request("/timeline");
+  if (requestId !== historyRequest || (refresh && !historyOpen)) return;
   const t = $("#timeline");
+  const expanded = new Set(Array.from(t.querySelectorAll<HTMLElement>("[data-history][open]"),
+    (node) => node.dataset.history));
   t.replaceChildren(el("h3", "Writing history"));
   const entries: { at: number; node: HTMLElement }[] = [];
   for (const v of data.history) {
     const d = details(v.action + " · r" + v.id, stamp(v.at));
+    d.dataset.history = "r" + v.id;
     for (const delta of v.delta || []) {
       if (delta.before) d.append(el("del", before(delta.before)), el("br"));
       if (delta.after) d.append(el("ins", before(delta.after)), el("br"));
@@ -1706,6 +1958,7 @@ async function historyView() {
         ? "Based on r" + r.baseRev + " · " + r.adapter + "\n" + before(r.base)
         : r.adapter + " · Based on r" + r.baseRev,
     );
+    d.dataset.history = "run-" + r.id;
     d.append(el("p", r.prompt));
     const anchor = r.commandId || r.target;
     if (anchor && block(anchor))
@@ -1716,12 +1969,11 @@ async function historyView() {
         }),
       );
     if (r.modelContext) d.append(savedContext(r));
-    if (r.reason) d.append(el("p", "Decision note · " + r.reason));
     for (const [idx, c] of (r.changes || []).entries()) {
       d.append(
         el(
           "p",
-          (r.selected?.includes(idx) ? "Applied" : "Not applied") +
+          "#" + (idx + 1) + " · " + changeLabel(r, idx) +
             " · " +
             c.operation +
             " · " +
@@ -1751,8 +2003,7 @@ async function historyView() {
       );
     if (r.proposal) d.append(el("p", "Original suggestion\n" + (r.originalProposal || r.proposal)));
     transcript(r, d);
-    for (const outcome of r.outcomes || [])
-      d.append(el("p", outcome.action + " · r" + outcome.revision));
+    decisionHistory(r, d);
     if (r.final) {
       d.append(el("p", "Accepted in r" + r.revision + "\n" + r.final));
       const now = block(r.insertId || r.target!);
@@ -1763,10 +2014,14 @@ async function historyView() {
     r.events.forEach((e) =>
       d.append(el("div", stamp(e.at) + " · " + statusName(e.status), "meta")),
     );
-    entries.push({ at: r.events.at(-1)!.at, node: d });
+    const at = Math.max(r.events.at(-1)!.at, r.decisions?.at(-1)?.at ?? 0, r.outcomes?.at(-1)?.at ?? 0);
+    entries.push({ at, node: d });
   }
-  for (const entry of entries.sort((a, b) => b.at - a.at)) t.append(entry.node);
-  openPanel(true, true);
+  for (const entry of entries.sort((a, b) => b.at - a.at)) {
+    if (expanded.has(entry.node.dataset.history)) entry.node.setAttribute("open", "");
+    t.append(entry.node);
+  }
+  if (!refresh) openPanel(true, true);
 }
 function agentResponse(r: Run, cls: string) {
   const reply = el("div", r.answer || r.error, cls);
@@ -1844,7 +2099,8 @@ async function boot() {
       if (busy || ed.view.composing || working())
         throw Error("Finish the current action before switching.");
       if (
-        draft !== undefined ||
+        drafts.size ||
+        [...questions.values(), ...replies.values(), ...reasons.values()].some((text) => text.trim()) ||
         prompt.value.trim() ||
         Array.from(document.querySelectorAll<HTMLTextAreaElement>(".follow-up textarea")).some(
           (t) => t.value.trim(),
@@ -1905,11 +2161,10 @@ async function boot() {
   $("#preview-context").onclick = () => {
     const instruction = prompt.value.trim();
     const selection = ed.selectionContext();
-    const blocked = pendingProposals();
-    const requestMode = blocked ? "discuss" : "document";
+    const requestMode = "document";
     const preview = request("/preview", {
       mode: requestMode,
-      target: blocked ? null : selection.blockId,
+      target: selection.blockId,
       selection: selection.text || undefined,
       prompt: instruction,
       ...assistantAccess,

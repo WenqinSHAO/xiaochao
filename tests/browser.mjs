@@ -108,10 +108,12 @@ try {
   await click(b);
   await press("End");
   await shot("working");
-  await find(".change-card").first().waitFor();
+  await find(".document-review .change-card").first().waitFor();
   await shot("review");
-  await page.getByRole("button", { name: "Apply selected", exact: true }).click();
-  await find(".change-card").waitFor({ state: "detached" });
+  await find(".document-review")
+    .getByRole("button", { name: "Accept", exact: true })
+    .click();
+  await find(".document-review").waitFor({ state: "detached" });
   await saved();
   const revised = await state();
   assert.equal(revised.doc[2].id, original.doc[1].id);
@@ -137,20 +139,24 @@ try {
   if (!live) {
     const lockedBefore = (await state()).doc[2].text;
     await ask(a);
+    // Selection supplies context. Only an explicit claim or proposal locks it.
+    await find(".document-review .change-card").first().waitFor();
     await click(a);
     await press("End");
     await type(" Human edit.");
     assert.match(await find("#error").textContent(), /locked/i);
     assert.equal((await state()).doc[2].text, lockedBefore);
-    await find(".change-card").first().waitFor();
+    await find(".document-review .change-card").first().waitFor();
     await page.reload();
-    await find(".change-card").first().waitFor();
+    await find(".document-review .change-card").first().waitFor();
     await click(a);
     await press("End");
     await type(" Still blocked.");
     assert.match(await find("#error").textContent(), /locked/i);
     assert.equal((await state()).doc[2].text, lockedBefore);
-    await page.getByRole("button", { name: "Reject all", exact: true }).click();
+    await find("#log")
+      .getByRole("button", { name: "Reject all remaining", exact: true })
+      .click();
     await saved();
     assert.equal((await state()).runs.at(-1).status, "rejected");
     assert.doesNotMatch((await state()).doc[2].text, /Human edit|Still blocked/);
@@ -162,8 +168,10 @@ try {
     await ask(a);
     await click(b);
     await press("Home");
-    await find(".change-card").first().waitFor();
-    await page.getByRole("button", { name: "Apply selected", exact: true }).click();
+    await find(".document-review .change-card").first().waitFor();
+    await find(".document-review")
+      .getByRole("button", { name: "Accept", exact: true })
+      .click();
     await saved();
     await type("Cursor check.");
     await saved();
@@ -696,7 +704,7 @@ try {
     assert.ok(noteQuestion.context.editorialNotes.some((n) => n.text === "Remember to check the citation."));
     assert.equal(noteQuestion.mode, "document");
 
-    // While a proposal is pending, Assistant answers but cannot propose document changes.
+    // Assistant can inspect pending work and propose changes elsewhere.
     await find(".ProseMirror > p[data-id]:not(.resolved)").last().click();
     await press("Control+End");
     await type("@now Tighten this.");
@@ -704,7 +712,7 @@ try {
     await find(".review").waitFor();
     if (await find("#panel").isHidden()) await click("#assistant");
     await find("#pending-notice").waitFor();
-    assert.match(await find("#pending-notice").textContent(), /cannot propose document changes/i);
+    assert.match(await find("#pending-notice").textContent(), /other paragraphs/i);
     const repliesBeforePending = await find(".reply").count();
     await find("#prompt").fill("What can you hear?");
     await click("#send");
@@ -716,12 +724,13 @@ try {
       repliesBeforePending,
     );
     const pendingQuestion = (await state()).runs.at(-1);
-    assert.equal(pendingQuestion.mode, "discuss");
-    assert.equal(pendingQuestion.changes, undefined);
+    assert.equal(pendingQuestion.mode, "document");
+    assert.deepEqual(pendingQuestion.changes, []);
+    assert.ok(pendingQuestion.context.pendingProposals.length);
     await find(".review").getByRole("button", { name: "Reject", exact: true }).click();
     await saved();
     assert.equal(await find("#pending-notice").isHidden(), true);
-    console.log("PASS @note editorial context and pending-proposal answer-only notice");
+    console.log("PASS @note editorial context and pending proposal inspection");
 
     // Markdown formatting toolbar and four heading levels.
     if (await find("#panel").isVisible()) await click("#close");

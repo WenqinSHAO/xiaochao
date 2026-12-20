@@ -443,9 +443,16 @@ try {
     .waitFor();
   await page.keyboard.press("Escape");
   await click("#send");
-  await find(".change-card").nth(2).waitFor();
-  await find(".change-card input").nth(1).uncheck();
-  await page.getByRole("button", { name: "Apply selected" }).click();
+  await find(".document-review .change-card").nth(2).waitFor();
+  await find(".document-review .change-card")
+    .nth(1)
+    .getByRole("button", { name: "Reject", exact: true })
+    .click();
+  await saved();
+  assert.equal((await state()).runs.at(-1).itemStates[1], "rejected");
+  await find("#log")
+    .getByRole("button", { name: "Apply all remaining", exact: true })
+    .click();
   await saved();
   const newDraft = await state();
   assert.deepEqual(
@@ -489,6 +496,8 @@ try {
   );
   await page.waitForFunction(() => document.querySelector(".picture img")?.naturalWidth === 80);
   console.log("PASS project picture, preview reload, and portable HTML / relative Markdown exports");
+  await checkCoordination();
+  await checkCardReview();
   assert.deepEqual(errors, []);
   console.log(
     "PASS outline, Markdown, CSV, pin selection, preview, manual approval, source return, deferred tasks, restart, chat and project file separation, mobile",
@@ -500,4 +509,341 @@ try {
 } finally {
   app.kill();
   await browser.close();
+}
+
+async function checkCoordination() {
+  await find("#project-name").fill("Coordination");
+  await Promise.all([page.waitForNavigation(), click("#create-project button")]);
+  await saved();
+  const paragraphs = find(".ProseMirror > p[data-kind=p]");
+  const reviews = find(".review");
+  const key = (k) => page.keyboard.press(k);
+  const type = (text) => page.keyboard.insertText(text);
+  const line = async (text) => {
+    await type(text);
+    await key("Enter");
+  };
+  await paragraphs.first().click();
+  await key("Control+b");
+  await type("A bold paragraph.");
+  await key("Control+b");
+  await key("Enter");
+  await line("@now Tighten [this] and *that*.");
+  await line("Another paragraph.");
+  await line("@now Add one line.");
+  await reviews.nth(1).waitFor();
+  const pending = await state();
+  assert.equal(pending.runs[0].prompt, "Tighten [this] and *that*.");
+  assert.equal(pending.runs[1].events[0].status, "queued");
+  assert.deepEqual(pending.runs.map((r) => r.status), ["ready", "ready"]);
+  await reviews.last().getByText("Edit", { exact: true }).click();
+  const edit = find('textarea[aria-label="Edit proposal"]');
+  assert.equal(await edit.count(), 1);
+  assert.ok(await edit.evaluate((input) => document.activeElement === input));
+  await edit.fill("My unsent wording.");
+  await paragraphs.first().locator("strong").dblclick();
+  assert.ok(await page.evaluate(() => getSelection().toString().trim()));
+  await key("Control+b");
+  assert.match(await find("#error").textContent(), /locked/i);
+  assert.equal(await paragraphs.first().locator("strong").count(), 1);
+
+  // Hold only the acceptance response until an autosave is already queued.
+  let release, received;
+  const gate = new Promise((resolve) => (release = resolve));
+  const committed = new Promise((resolve) => (received = resolve));
+  const delay = async (route) => {
+    if (route.request().postDataJSON().op !== "accept") return route.continue();
+    const response = await route.fetch();
+    received();
+    await gate;
+    await route.fulfill({ response });
+  };
+  await page.route("**/change", delay);
+  await reviews.first().getByText("Accept", { exact: true }).click();
+  await committed;
+  await paragraphs.last().click();
+  await type("Fresh writing.");
+  await page.waitForTimeout(600);
+  release();
+  await saved();
+  await page.unroute("**/change", delay);
+  assert.equal(await edit.inputValue(), "My unsent wording.");
+  assert.equal((await state()).doc[0].text, pending.runs[0].proposal);
+  assert.equal((await state()).doc.at(-1).text, "Fresh writing.");
+  await reviews.last().getByText("Reject", { exact: true }).click();
+  await saved();
+  await page.reload();
+  await saved();
+  assert.equal(await paragraphs.first().innerText(), pending.runs[0].proposal);
+  assert.equal(await paragraphs.last().innerText(), "Fresh writing.");
+  console.log("PASS queued reviews, Markdown commands, independent drafts and delayed acceptance");
+
+  await paragraphs.last().click();
+  await key("End");
+  await key("Enter");
+  await key("Control+e");
+  await type("prefix`suffix");
+  await key("Control+e");
+  await saved();
+  await page.reload();
+  await saved();
+  assert.equal(await paragraphs.last().locator("code").innerText(), "prefix`suffix");
+  await paragraphs.last().click();
+  await key("End");
+  await key("Enter");
+  await line("Original text.");
+  await line("@now Tighten this.");
+  await paragraphs.nth(-2).click();
+  await key("End");
+  await type(" Still writing.");
+  await saved();
+  await reviews.getByText("Target changed", { exact: true }).waitFor();
+  assert.equal((await state()).doc.at(-3).text, "Original text. Still writing.");
+  await reviews.getByText("Discard", { exact: true }).click();
+  await saved();
+  console.log("PASS code-span reload and typing before an editing claim");
+
+  await paragraphs.last().click();
+  await line("@now Rewrite section");
+  await find(".note-tools .change-card").nth(1).waitFor();
+  const firstChange = find(".note-tools .change-card").first();
+  await firstChange.getByRole("button", { name: "Discuss", exact: true }).click();
+  await firstChange.locator(".proposal-question textarea").fill("More direct please");
+  await firstChange.locator(".proposal-question button").first().click();
+  await firstChange.locator(".proposal-turn").waitFor();
+  assert.match(await firstChange.locator("ins").first().innerText(), /^Updated /);
+  if (await find("#panel").isHidden()) await click("#assistant");
+  await find("#prompt").fill("Make an outline");
+  await click("#send");
+  await find(".document-review .change-card").nth(2).waitFor();
+  assert.deepEqual((await state()).runs.slice(-2).map((r) => r.status), ["ready", "ready"]);
+  await find("#log")
+    .getByRole("button", { name: "Apply all remaining", exact: true })
+    .click();
+  await saved();
+  await find(".note-tools")
+    .getByRole("button", { name: "Apply all remaining", exact: true })
+    .click();
+  await saved();
+  await click("#undo");
+  await saved();
+  const decisions = (await state()).runs.slice(-2);
+  assert.ok(decisions[0].undone);
+  assert.ok(!decisions[1].undone);
+  console.log("PASS multi-block discussion, disjoint Assistant edit and exact undo attribution");
+
+  if (await find("#panel").isVisible()) await click("#close");
+  await paragraphs.last().click();
+  await key("End");
+  await key("Enter");
+  await type("Target one.");
+  await key("Enter");
+  await type("Target two.");
+  await key("Enter");
+  await line("@now Rewrite section");
+  await find(".note-tools .change-card").nth(1).waitFor();
+  const itemRun = (await state()).runs.at(-1);
+  const targetOneId = itemRun.changes[0].base.id;
+  const targetTwoId = itemRun.changes[1].base.id;
+  const targetOne = find(`.ProseMirror [data-id="${targetOneId}"]`);
+  const targetTwo = find(`.ProseMirror [data-id="${targetTwoId}"]`);
+  await targetOne.click();
+  await key("End");
+  await type(" Mine.");
+  assert.match(await find("#error").textContent(), /locked/i);
+  await find(".note-tools .change-card")
+    .nth(0)
+    .getByRole("button", { name: "Accept", exact: true })
+    .click();
+  await saved();
+  let itemState = (await state()).runs.at(-1);
+  assert.equal(itemState.status, "ready");
+  assert.deepEqual(itemState.itemStates, ["accepted", "pending"]);
+  assert.equal((await state()).doc.find((b) => b.id === targetOneId).text, "Revised Target one.");
+  await click("#undo");
+  await saved();
+  itemState = (await state()).runs.at(-1);
+  assert.equal(itemState.itemUndone[0], true);
+  assert.equal((await state()).doc.find((b) => b.id === targetOneId).text, "Target one.");
+  await click("#redo");
+  await saved();
+  itemState = (await state()).runs.at(-1);
+  assert.equal(itemState.itemUndone[0], false);
+  await targetOne.click();
+  await key("End");
+  await type(" Edited.");
+  await saved();
+  assert.equal((await state()).doc.find((b) => b.id === targetOneId).text, "Revised Target one. Edited.");
+  await targetTwo.click();
+  await key("End");
+  await type(" Mine.");
+  assert.match(await find("#error").textContent(), /locked/i);
+  const secondChange = find(".note-tools .change-card").nth(1);
+  await secondChange.getByRole("button", { name: "Discuss", exact: true }).click();
+  await secondChange.locator(".proposal-question textarea").fill("More direct please");
+  await secondChange.locator(".proposal-question button").first().click();
+  await secondChange.locator(".proposal-turn").waitFor();
+  assert.match(await secondChange.locator("ins").first().innerText(), /^Updated /);
+  await secondChange.getByRole("button", { name: "Reject", exact: true }).click();
+  await saved();
+  itemState = (await state()).runs.at(-1);
+  assert.equal(itemState.status, "adjusted");
+  assert.deepEqual(itemState.itemStates, ["accepted", "rejected"]);
+  await targetTwo.click();
+  await key("End");
+  await type(" Free.");
+  await saved();
+  assert.equal((await state()).doc.find((b) => b.id === targetTwoId).text, "Target two. Free.");
+  console.log("PASS per-item accept, discuss, reject, lock release and item undo/redo");
+
+  if (await find("#panel").isHidden()) await click("#assistant");
+  await find("#prompt").fill("Make an outline");
+  await click("#send");
+  await find(".document-review .change-card").nth(2).waitFor();
+  await find(".document-review .change-card")
+    .nth(1)
+    .getByRole("button", { name: "Accept", exact: true })
+    .click();
+  await saved();
+  let outlineDoc = (await state()).doc;
+  assert.deepEqual([outlineDoc[0].kind, outlineDoc[0].text], ["h2", "Before dawn"]);
+  assert.match(await find("#log").innerText(), /1 accepted/);
+  await find(".document-review .change-card")
+    .nth(0)
+    .getByRole("button", { name: "Accept", exact: true })
+    .click();
+  await saved();
+  outlineDoc = (await state()).doc;
+  assert.deepEqual(outlineDoc.slice(0, 2).map((b) => [b.kind, b.text]), [
+    ["h1", "The crossing"],
+    ["h2", "Before dawn"],
+  ]);
+  assert.deepEqual(
+    await page.locator(".ProseMirror > [data-kind]").evaluateAll((items) =>
+      items.slice(0, 2).map((item) => [item.getAttribute("data-kind"), item.textContent]),
+    ),
+    [
+      ["h1", "The crossing"],
+      ["h2", "Before dawn"],
+    ],
+  );
+  await find(".document-review .change-card")
+    .nth(2)
+    .getByRole("button", { name: "Accept", exact: true })
+    .click();
+  await saved();
+  outlineDoc = (await state()).doc;
+  assert.deepEqual(outlineDoc.slice(0, 3).map((b) => [b.kind, b.text]), [
+    ["h1", "The crossing"],
+    ["h2", "Before dawn"],
+    ["p", "A boat arrives."],
+  ]);
+  assert.equal((await state()).runs.at(-1).status, "accepted");
+  await find(".document-review").waitFor({ state: "detached" });
+  console.log("PASS Assistant per-item out-of-order outline acceptance and summary");
+}
+
+async function checkCardReview() {
+  await click("#projects");
+  await find("#project-name").fill("Card review");
+  await Promise.all([page.waitForNavigation(), click("#create-project button")]);
+  await saved();
+  const lines = find(".ProseMirror > p[data-kind=p]");
+  const press = (key) => page.keyboard.press(key);
+  await lines.first().click();
+  for (const text of ["First.", "Last."]) {
+    await page.keyboard.insertText(text);
+    await press("Enter");
+  }
+  await saved();
+  if (await find("#panel").isHidden()) await click("#assistant");
+  await find("#prompt").fill("Expand the opening");
+  await click("#send");
+  const groups = find(".document-review");
+  const card = (i) => find('.change-card[data-change-index="' + i + '"]');
+  const action = (i, name) => card(i).getByRole("button", { name, exact: true });
+  const note = async (i, text) => {
+    await card(i).locator(".decision-reason summary").click();
+    await card(i).getByLabel("Decision note").fill(text);
+  };
+  await groups.nth(1).waitFor();
+  await page.reload();
+  await groups.nth(1).waitFor();
+  assert.equal(await groups.count(), 2);
+  assert.deepEqual(
+    await groups.evaluateAll((items) => items.map((n) => n.previousElementSibling.textContent)),
+    ["First.", "Last."],
+  );
+  assert.equal(await groups.first().locator(".change-card").count(), 2);
+  assert.ok(await action(0, "Accept").isEnabled());
+  await action(0, "Previous").click();
+  assert.ok(await card(2).evaluate((n) => document.activeElement === n));
+  await action(2, "Next").click();
+  assert.ok(await card(0).evaluate((n) => document.activeElement === n));
+  await note(0, "A stronger start.");
+  await note(1, "Keep the sound.");
+  await action(0, "Accept").click();
+  await saved();
+  assert.equal(await lines.first().innerText(), "Dawn broke.");
+  assert.equal(await card(1).getByLabel("Decision note").inputValue(), "Keep the sound.");
+  await click("#undo");
+  await saved();
+  assert.equal(await lines.first().innerText(), "First.");
+  assert.ok(await action(1, "Accept").isEnabled());
+  await click("#redo");
+  await saved();
+  assert.equal(await lines.first().innerText(), "Dawn broke.");
+  assert.ok(await action(1, "Accept").isEnabled());
+  if (await find("#panel").isHidden()) await click("#assistant");
+  await find("#prompt").fill("What is the theme?");
+  await click("#send");
+  await find('.document-review [data-change-index="1"] button:disabled').first().waitFor();
+  await action(2, "Reject").click();
+  await saved();
+  await find('.document-review [data-change-index="1"] button:disabled').first().waitFor({ state: "detached" });
+  assert.ok(await action(1, "Discuss").isEnabled());
+  await find("#log").getByRole("button", { name: "Apply all remaining" }).click();
+  await saved();
+  await groups.waitFor({ state: "detached" });
+  const result = await state();
+  assert.deepEqual(result.doc.map((b) => b.text), ["Dawn broke.", "A bell rang.", "Last.", ""]);
+  assert.deepEqual(await lines.allTextContents(), result.doc.map((b) => b.text));
+  const decisions = result.runs[0].decisions;
+  assert.equal(decisions[0].reason, "A stronger start.");
+  assert.deepEqual(decisions[2].itemReasons, { 1: "Keep the sound." });
+  await click("#history");
+  for (const text of ["A stronger start.", "Keep the sound."])
+    await find("#timeline").getByText(text, { exact: false }).waitFor({ state: "attached" });
+  const review = find("#timeline > details").filter({ hasText: "A stronger start." });
+  await review.locator("summary").first().click();
+  await click("#undo");
+  await saved();
+  await review.getByText(/Undo · #2 · r/).waitFor();
+  assert.match(await review.innerText(), /1 accepted · 1 rejected · 1 undone/);
+  await click("#redo");
+  await saved();
+  await review.getByText(/Redo · #2 · r/).waitFor();
+  assert.match(await review.innerText(), /2 accepted · 1 rejected/);
+  await click("#close");
+  console.log("PASS review navigation, shared anchor undo/redo, unrelated turn and per-card notes");
+
+  await lines.last().click();
+  await page.keyboard.insertText("@now Rewrite section");
+  await press("Enter");
+  await action(1, "Accept").waitFor();
+  for (const i of [0, 1]) {
+    await action(i, "Accept").click();
+    await saved();
+  }
+  const record = find(".resolved-command");
+  await record.locator("summary").first().click();
+  await click("#undo");
+  await saved();
+  assert.match(await record.innerText(), /1 accepted · 1 undone/);
+  assert.match(await record.innerText(), /Undone · replace/);
+  await click("#redo");
+  await saved();
+  assert.match(await record.innerText(), /2 accepted/);
+  assert.equal(await find(".change-card").count(), 0);
+  console.log("PASS resolved inline review updates in place after partial undo and redo");
 }

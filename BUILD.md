@@ -15,8 +15,8 @@ contract, [ARCHITECTURE_REVIEW.md](ARCHITECTURE_REVIEW.md) for design decisions 
 - **Plan in Assistant.** One prompt and one send action handles background research,
   answers and coordinated edits across the whole draft. The draft, editorial notes,
   project-file tools and a highlighted selection are available without mode switches.
-  While proposals are pending, Assistant answers and researches but cannot propose
-  document changes.
+  Pending proposals remain available for discussion. The agent can propose
+  changes to other blocks. Locked passages remain readable as context.
 - **Browse project files in Artefacts.** Import or watch project files, link selected
   evidence to manuscript notes and preserve the source body with portable annotations.
   Only explicit file creation produces an agent artefact; chat replies stay in chat.
@@ -37,8 +37,13 @@ contract, [ARCHITECTURE_REVIEW.md](ARCHITECTURE_REVIEW.md) for design decisions 
 - Assistant: single prompt, single send, no user-facing mode or context checkboxes.
 - Selected text/current paragraph is highlighted context, not the only context and not
   an edit restriction; the agent can inspect the draft and project files with tools.
-- Active work locks its marked and proposed blocks read-only until accepted, rejected,
-  cancelled, failed or interrupted. Pending proposals may coexist when disjoint.
+- The agent claims intended edit targets early and can revise that set. A ready
+  proposal locks its actual targets. Unrelated writing continues during review.
+- Both inline commands and Assistant can propose multiple changes. Each change
+  has pending, accepted or rejected state, its own lock and review card in the
+  manuscript. Assistant groups cards at each target and offers navigation
+  between pending changes. Inline reviews stay at the command. Both support
+  batch decisions.
 - One agent turn runs at a time; pending review does not occupy the turn.
 
 ## Integrity invariants
@@ -46,11 +51,15 @@ contract, [ARCHITECTURE_REVIEW.md](ARCHITECTURE_REVIEW.md) for design decisions 
 - Questions grant zero manuscript writes. Proposals name complete snapshot blocks and
   valid operations; invalid, partial or stale targets fail closed.
 - Acceptance rechecks targets atomically against current state, preserves unrelated
-  edits and applies a selected subset in one revision and one undo step.
-- A changed or deleted target produces **Target changed**. Rejection creates no
-  manuscript revision and remains in history.
+  edits and applies each accepted change or batch of remaining changes in one
+  revision and one undo step. The final pending change on a block releases its lock.
+  Insertions follow sibling replacements or a known deletion gap in proposal order.
+- An independently changed or deleted target produces **Target changed** for that change only;
+  unaffected changes remain usable. Rejection creates no manuscript revision and
+  remains in history.
 - History records revisions, requests, alternatives, decisions, reasons and reversals.
-  Undo/redo applies to document text, not proposition status.
+  Undo and redo identify one accepted card or batch by request, revision and
+  verified text changes. Decided cards stay closed. Reasons stay local.
 - Exports omit notes, pending suggestions, conversation, history and internal paths;
   HTML sanitizes/escapes content and embeds validated pictures; Markdown keeps
   project-relative picture references and inline Markdown.
@@ -70,6 +79,7 @@ No automated learning or external telemetry is implemented.
 | --- | --- |
 | Enter `@note` and `@now` commands while writing. | Notes persist without agent calls and appear in later Assistant context; immediate tasks run one at a time. |
 | Format text and headings, undo/redo, reopen. | Headings 1–4 and inline Markdown persist and render correctly in both exports. |
-| Ask Assistant for an outline while notes exist and proposals are pending. | Pending proposals show the answer-only notice; once resolved, only selected changes apply in one undo step. |
+| Ask Assistant for an outline while notes exist and proposals are pending. | Assistant can discuss pending proposals and propose a disjoint outline. Decide changes individually or apply remaining changes in one undo step. |
+| Type while a proposal arrives or acceptance is saving. | Earlier typing survives the lock. After reload, accepted wording and unrelated typing both remain. |
 | Edit or delete a locked block. | Edit is refused; proposal remains reviewable. |
 | Import a picture and export both formats. | HTML embeds the image; Markdown keeps a relative reference; editorial content is omitted. |

@@ -1,6 +1,6 @@
 # Folio architecture review
 
-## Current design · 19 December 2026
+## Current design · 20 December 2026
 
 Folio is a local single-editor workspace. The writer edits a flat ProseMirror
 manuscript, delegates local work with inline `@now`/`@note` commands, uses a
@@ -16,26 +16,31 @@ returns validated proposals; Folio applies the writer’s decision. See
 | --- | --- | --- |
 | Inline `@now` | Instruction, command position, numbered draft and linked excerpts | Answer or one or more inserts, replacements or deletions for manual selection |
 | Inline `@note` | Line text | Editorial note stored locally; no agent call; included in later Assistant context |
-| Assistant | Instruction, highlighted selection/current paragraph, numbered draft, editorial notes, project-file tools and recent exchanges | Answer or coordinated changes for manual selection; answer-only while proposals are pending |
-| Discuss on a pending single-block suggestion | Original request, base, current proposal, excerpts and recent follow-ups | Explanation or new wording for the same operation and target |
+| Assistant | Instruction, highlighted selection/current paragraph, numbered draft, editorial notes, project-file tools and recent exchanges | Discussion of pending work or coordinated changes to unlocked targets |
+| Discuss on any pending proposal | Original request, base, current proposal, excerpts and recent follow-ups | Explanation or new wording for the same operation and target |
 
 Legacy `@todo` notes and queued tasks remain readable under To-dos; the command
 menu offers `@now` and `@note`.
 
 ### Concurrency and locks
 
-One agent turn runs at a time; pending proposals do not occupy the turn. Each
-active request derives a lock set from its `mark_edit_scope` focus, fixed target,
-command anchor and proposed change targets. Pending requests may overlap only
-when locks are disjoint. Locked blocks are read-only: the editor rejects
-transactions touching them and server saves refuse changes. Locks release on
-accept, reject, cancel, failure or interruption. A document-wide Assistant
-request is refused while any block is locked.
+One agent turn runs at a time. The next queued `@now` can start while earlier
+proposals await review. Legacy manual batches still pause for a decision.
+Each task keeps its original revision and its dispatch revision.
 
-The browser schedules waiting tasks and pauses batches at proposals. The store
-preserves each task’s original revision and records the launch revision. Later
-tasks never move to a newer snapshot automatically. Proposal follow-ups have
-separate cancellation tokens.
+Selectors and reads convey context. The agent can replace its intended target
+set while drafting. On completion, only proposed targets and the inline anchor
+stay locked. The editor checks content, formatting and identity. The server
+rechecks locks, target snapshots and revision numbers. A save identifies locks
+visible when typing began so a newly arriving lock preserves earlier typing
+and invalidates stale suggestions.
+
+The save queue captures immutable editor states. When an acceptance succeeds,
+the editor applies the same transaction to live writing and to snapshots queued
+during the request. Each change has pending, accepted or rejected state and its
+own lock. Assistant cards group at their manuscript targets with navigation
+between pending cards. Inline reviews stay at the command. Both use the same
+card and batch controls. Follow-ups have separate cancellation tokens.
 
 ### Navigation, evidence and adapters
 
@@ -55,7 +60,9 @@ Tools ([tools.py](folio/tools.py)):
 
 - `manuscript_outline`, `search_manuscript`, `read_passage` navigate a frozen
   revision; only complete blocks from input or complete reads are edit targets.
-- `mark_edit_scope` reports advisory target highlights/locks; it grants no edits.
+- `mark_edit_scope` replaces a turn’s editing locks. Every edit still needs review.
+- `read_editorial` pages larger note and proposal collections. Assistant can use
+  `read_decisions` for earlier choices without access to decision reasons.
 - `read_source` reads cited versions; `read_artefact`, `search_artefact`,
   `list_project` and `search_project` read permitted project text with digests
   to flag changes.
@@ -67,14 +74,20 @@ Tools ([tools.py](folio/tools.py)):
 [Edits](folio/edits.py) validate numbered operations against the run snapshot.
 Insertions follow the original block (`0` = start in Assistant, `here` = command
 anchor inline); replace/delete a block once; multiple inserts at one anchor keep
-order. Acceptance rechecks all anchors and applies the selected subset atomically
-in one revision and one undo step. Every accepted edit is an explicit writer
-action; automatic acceptance is disabled.
+proposal order even when accepted individually. The server resolves positions
+against the live manuscript, accounting for replacements and deletion gaps
+from this proposal. Its response includes the exact operations for the editor
+and queued snapshots. A card or batch is one revision and one undo step. Conflicts are isolated per change. Every accepted edit is an explicit
+writer action; automatic acceptance is disabled.
 
-SQLite stores revisions, requests, locks, source excerpts and file versions
-(compressed for new records). History combines grouped typing changes with
-decisions, reasons and reversals; undo/redo affects document text, not proposal
-status.
+SQLite stores compressed revisions, requests, source excerpts and file versions.
+A small run index lets autosave retrieve active requests without unpacking the
+full history. The store records each decision with its card indices, time,
+revision and optional private reasons. ProseMirror carries the request ID and
+acceptance revision through undo and redo. The store checks the exact changes
+against that decision before allowing a reversal through a sibling lock.
+Other requests retain their locks. History groups consecutive typing and
+shows reversals alongside their decisions.
 
 [Projects](folio/projects.py) isolate database and files under `Folio Projects/`.
 [Exports](web/projects.ts) omit editorial blocks, preserve inline Markdown and
