@@ -78,8 +78,28 @@ async function select(selector, text) {
 try {
   await page.goto(String((await once(app.stdout, "data"))[0]).split("\n")[1]);
   await saved();
-  await click("#paper #outline-toggle");
-  assert.ok(await find("#paper #outline").isVisible());
+  assert.ok(await find("#outline").isVisible());
+  assert.ok(await find("#panel").isHidden());
+  const editor = await find("#editor").boundingBox();
+  assert.ok((await find(".ProseMirror [data-kind=note]").boundingBox()).x > editor.x + editor.width);
+  await shot("writing-desk");
+  const headingTop = (await find(".ProseMirror h2").boundingBox()).y;
+  await click("#focus");
+  assert.ok(await find("#outline").isHidden());
+  assert.ok(await find(".editorial-note").isHidden());
+  assert.equal((await find("#editor").boundingBox()).x, editor.x);
+  assert.equal((await find(".ProseMirror h2").boundingBox()).y, headingTop);
+  await page.keyboard.press("Escape");
+  const originalNote = (await state()).doc[3].text;
+  await click(".editorial-note");
+  await page.keyboard.press("End");
+  await page.keyboard.insertText(" At dawn.");
+  await saved();
+  assert.match((await state()).doc[3].text, /At dawn\./);
+  await click("#undo");
+  await saved();
+  assert.equal((await state()).doc[3].text, originalNote);
+  assert.ok(await find("#outline").isVisible());
   assert.ok(await find("#workspace").isHidden());
   assert.deepEqual(await find("#outline button").allTextContents(), [
     "The first ferry",
@@ -138,28 +158,31 @@ try {
   assert.equal(await find("#workspace textarea").count(), 0);
   await writeComment("#use-pins", "Add a line about the ferry");
   assert.equal((await state()).runs.length, 0);
+  await click("#outline-toggle");
   await click("#outline [data-level=h1]");
   assert.equal(await find("#type select").inputValue(), "h1");
-  await click("#outline-toggle");
+  await click("#library-toggle");
   assert.ok(await find("#outline").isHidden());
   assert.ok(await find("#reader").isVisible());
   await click("#outline-toggle");
   await click("#outline [data-level=h2]");
+  assert.ok(await find("#reader").isHidden());
+  await click("#library-toggle");
   assert.ok(await find("#reader").isVisible());
   assert.equal(await find("#sources").inputValue(), tableId);
   assert.equal(await find("#pinned .pin-row").count(), 2);
   assert.equal(await find(".source-note").textContent(), "Add a line about the ferry");
+  await click("#assistant");
+  assert.equal((await find("#editor").boundingBox()).x, editor.x);
+  assert.equal((await find("#editor").boundingBox()).width, editor.width);
   await shot("sources");
   for (const width of [1366, 1200, 1051, 960, 768]) {
     await page.setViewportSize({ width, height: 900 });
     if (width <= 1050) await find("#panel").waitFor({ state: "hidden" });
     const reader = await find("#workspace").boundingBox();
-    const outline = await find("#outline").boundingBox();
+    assert.ok(await find("#outline").isHidden());
     const writing = await find("#writing").boundingBox();
-    assert.ok(reader.x + reader.width <= outline.x + 1, "Overlapping panels at " + width);
-    assert.ok(
-      outline.x + outline.width <= writing.x + 1 || outline.y + outline.height <= writing.y + 1,
-    );
+    assert.ok(reader.x + reader.width <= writing.x + 1, "Overlapping panels at " + width);
     assert.ok(await find("#tools").evaluate((el) => el.scrollWidth <= el.clientWidth));
   }
   await page.setViewportSize({ width: 1366, height: 900 });
@@ -321,21 +344,28 @@ try {
   await click("#workspace-close");
   if (await find("#panel").isVisible()) await click("#close");
   await click("#outline-toggle");
-  await click("#outline [data-level=h1]");
-  assert.equal(await find("#workspace").isVisible(), false);
   await shot("outline-mobile");
+  await click("#outline [data-level=h1]");
+  assert.ok(await find("#outline").isHidden());
+  assert.equal(await find("#workspace").isVisible(), false);
+  await click("#outline-toggle");
   assert.ok(await find("#tools").evaluate((el) => el.scrollWidth <= el.clientWidth));
   await click("#library-toggle");
   await shot("sources-mobile");
   await click("#workspace-close");
   assert.ok(await find("#outline").isVisible());
   assert.equal(await find("#outline-toggle").getAttribute("aria-expanded"), "true");
+  await click("#notes");
+  await find("#note-list button").filter({ hasText: "keeping the sounds" }).click();
+  assert.equal(await find("#type select").inputValue(), "note");
   assert.equal(await page.evaluate(() => document.body.scrollWidth), 390);
   await page.setViewportSize({ width: 1366, height: 900 });
   const first = await state();
   await click("#projects");
   await find("#project-list button").first().waitFor();
   await shot("projects");
+  await page.keyboard.press("Escape");
+  await click("#project-options");
   for (const format of ["md", "html"]) {
     const event = page.waitForEvent("download");
     await click("#export-" + format);
@@ -347,6 +377,9 @@ try {
       assert.ok(!text.includes(b.text));
     assert.ok(!text.includes(first.project.root));
   }
+  await page.keyboard.press("Escape");
+  await click("#projects");
+  await click("#new-project");
   await find("#project-name").fill("Second book");
   await Promise.all([page.waitForNavigation(), click("#create-project button")]);
   await saved();
@@ -354,17 +387,30 @@ try {
   await click(".ProseMirror");
   await page.keyboard.insertText("A new beginning <script>alert(1)</script>");
   await click("#projects");
-  await Promise.all([page.waitForNavigation(), find("#project-list button").first().click()]);
+  await find("#project-search").fill("across the water");
+  await find(".project-open").filter({ hasText: "Across the water" }).waitFor();
+  assert.equal(await find(".project-open").count(), 1);
+  await click('button[title="Pin"]');
+  await find('button[title="Unpin"]').waitFor();
+  await Promise.all([page.waitForNavigation(), click(".project-open")]);
   await saved();
   assert.deepEqual((await state()).doc, first.doc);
+  assert.equal(await find("#type select").inputValue(), "h2");
   await click("#projects");
+  await find('button[title="Unpin"]').waitFor();
+  await click('[aria-label="Archive Second book"]');
+  await find('[aria-label="Archive Second book"]').waitFor({ state: "detached" });
+  await click("#archive");
+  await click('[aria-label="Restore Second book"]');
+  await find('[aria-label="Restore Second book"]').waitFor({ state: "detached" });
+  await click("#archive");
   await Promise.all([
     page.waitForNavigation(),
     find("#project-list button").filter({ hasText: "Second book" }).click(),
   ]);
   await saved();
   assert.match((await state()).doc[0].text, /A new beginning/);
-  await click("#projects");
+  await click("#project-options");
   const download = page.waitForEvent("download");
   await click("#export-html");
   const output = readFileSync(await (await download).path(), "utf8");
@@ -478,7 +524,7 @@ try {
   await saved();
   await page.reload();
   await find(".picture img").waitFor();
-  await click("#projects");
+  await click("#project-options");
   for (const format of ["md", "html"]) {
     const waiting = page.waitForEvent("download");
     await click("#export-" + format);
@@ -512,6 +558,9 @@ try {
 }
 
 async function checkCoordination() {
+  await page.keyboard.press("Escape");
+  await click("#projects");
+  await click("#new-project");
   await find("#project-name").fill("Coordination");
   await Promise.all([page.waitForNavigation(), click("#create-project button")]);
   await saved();
@@ -745,6 +794,7 @@ async function checkCoordination() {
 
 async function checkCardReview() {
   await click("#projects");
+  await click("#new-project");
   await find("#project-name").fill("Card review");
   await Promise.all([page.waitForNavigation(), click("#create-project button")]);
   await saved();

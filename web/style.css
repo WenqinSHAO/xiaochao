@@ -128,28 +128,118 @@ footer,
   text-align: center;
   overflow-wrap: anywhere;
 }
+/* The middle column stays put when either margin changes contents. */
 main {
+  --wing: clamp(264px, calc((100vw - 786px) / 2), 420px);
   flex: 1;
-  display: flex;
+  width: min(100%, 1626px);
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: var(--wing) minmax(0, 1fr) var(--wing);
+  grid-template-rows: auto minmax(0, 1fr);
   min-height: 0;
 }
+.desk-tabs {
+  display: flex;
+  align-items: center;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line);
+  gap: 2px;
+}
+#editorial {
+  justify-content: flex-end;
+}
+.desk-tabs button {
+  color: var(--sub);
+  padding: 7px;
+  font-size: 13px;
+}
+.desk-tabs button:is([aria-expanded="true"], [aria-pressed="true"]) {
+  color: var(--rust);
+  background: var(--tint);
+}
+#outline, #workspace {
+  grid-area: 2 / 1;
+}
+#panel {
+  grid-area: 2 / 3;
+  min-width: 0;
+  width: auto;
+}
 #paper {
-  flex: 1;
+  grid-area: 2 / 2;
   min-width: 0;
   display: flex;
   flex-direction: column;
   container-type: inline-size;
 }
-#document-body {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-}
 #writing {
   flex: 1;
   min-width: 0;
   overflow: auto;
-  padding: 0 clamp(18px, 4cqw, 64px);
+  padding: 0 38px;
+}
+main.focused :is(#outline, #workspace, #panel) {
+  display: none;
+}
+main.focused .desk-tabs {
+  visibility: hidden;
+}
+#note-list {
+  overflow: auto;
+  padding: 16px;
+}
+#note-list button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border-left: 2px solid #d6aa59;
+  margin-bottom: 16px;
+  overflow-wrap: anywhere;
+}
+@media (min-width: 1160px) {
+  #editorial svg {
+    display: none;
+  }
+  /* Keep the editable note and its existing actions in document order.
+     Clear preceding floats so successive notes stack in the same margin. */
+  :is(.margin-notes, .focused) #paper {
+    grid-column: 2 / 4;
+  }
+  :is(.margin-notes, .focused) #writing {
+    padding-right: calc(var(--wing) + 38px);
+  }
+  :is(.margin-notes, .focused) .ProseMirror {
+    display: flow-root;
+  }
+  :is(.margin-notes, .focused) .ProseMirror > :is(
+    .editorial-note:not(.shortcut),
+    .editorial-note:not(.shortcut) + .note-tools
+  ) {
+    float: right;
+    clear: right;
+    width: calc(var(--wing) - 36px);
+    margin: 0 calc(-1 * var(--wing) - 14px) 0 0;
+    padding: 4px 12px;
+    background: transparent;
+    border-left: 2px solid #d6aa59;
+    border-radius: 0;
+    font-size: 15px;
+  }
+  :is(.margin-notes, .focused) .ProseMirror > .editorial-note:not(.shortcut) + .note-tools {
+    margin-bottom: 72px;
+    padding: 0 4px 4px;
+  }
+  /* Pull a note beside the last line of the preceding paragraph. */
+  :is(.margin-notes, .focused) .ProseMirror > [data-kind="p"][data-block-number] + .editorial-note:not(.shortcut) {
+    margin-top: -56px;
+  }
+  .focused .ProseMirror > :is(
+    .editorial-note:not([data-selected], .shortcut),
+    .editorial-note:not([data-selected], .shortcut) + .note-tools
+  ) {
+    visibility: hidden;
+  }
 }
 #editor,
 footer {
@@ -160,7 +250,7 @@ footer {
   flex: none;
   flex-wrap: wrap;
   padding: 7px 14px;
-  min-height: 72px;
+  min-height: 58px;
   gap: 3px;
   background: var(--paper);
   border-bottom: 1px solid var(--line);
@@ -314,7 +404,7 @@ footer {
 aside {
   background: var(--pale);
   border-left: 1px solid var(--line);
-  width: clamp(335px, 29vw, 440px);
+
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -553,22 +643,116 @@ del {
   .ProseMirror {
     font-size: 18px;
   }
-  #tools button {
-    padding: 7px;
+}
+@media (min-width: 1160px) and (max-width: 1248px) {
+  .ProseMirror { font-size: 18px; }
+}
+@media (min-width: 1160px) and (max-width: 1288px) {
+  .ProseMirror > [data-block-number]::before { display: none; }
+}
+@media (max-width: 1159px) {
+  main {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto minmax(0, 1fr);
+  }
+  #materials, #editorial {
+    grid-row: 1;
+    border: 0;
+  }
+  #materials {
+    grid-column: 1 / 3;
+    justify-self: start;
+  }
+  #editorial {
+    grid-column: 2 / 4;
+    justify-self: end;
+  }
+  #tools {
+    grid-area: 2 / 1 / 3 / 4;
+    justify-content: center;
+    min-height: 44px;
+    border-top: 1px solid var(--line);
+  }
+  #paper {
+    grid-area: 3 / 2;
+  }
+  main #outline, main #workspace {
+    grid-area: 3 / 1;
+    width: min(32vw, 340px);
+  }
+  main #outline {
+    width: 195px;
+  }
+  main #panel {
+    grid-area: 3 / 3;
+    width: min(34vw, 365px);
+  }
+  #writing {
+    padding: 0 25px;
+  }
+  main.focused .desk-tabs {
+    display: none;
   }
 }
-@media (max-width: 840px) {
-  aside {
-    position: fixed;
-    top: 66px;
-    right: 0;
-    bottom: 0;
-    z-index: 5;
+@media (max-width: 740px) {
+  main #panel, main #workspace, main #outline {
+    grid-area: 3 / 1 / 4 / 4;
+    justify-self: start;
     width: min(100%, 390px);
-    box-shadow: -10px 0 40px #33291114;
+    z-index: 5;
+    background: var(--pale);
+    box-shadow: 8px 0 35px #33291114;
+  }
+  main #panel {
+    justify-self: end;
+  }
+  #paper {
+    grid-area: 3 / 1 / 4 / 4;
   }
   #error {
     z-index: 6;
+  }
+}
+@media (max-width: 700px), (min-width: 1160px) and (max-width: 1299px) {
+  #tools {
+    padding: 5px 8px;
+    gap: 1px;
+  }
+  #tools button {
+    padding: 5px;
+  }
+  #tools button span {
+    display: none;
+  }
+  #tools .divider {
+    margin: 0 2px;
+  }
+}
+@media (max-width: 560px) {
+  .desk-tabs {
+    padding: 4px;
+    gap: 0;
+  }
+  .desk-tabs button {
+    font-size: 12px;
+    padding: 5px;
+  }
+  .desk-tabs svg, #tools .divider {
+    display: none;
+  }
+  #tools button {
+    padding-inline: 3px;
+  }
+  #type select {
+    font-size: 13px;
+    width: 97px;
+    padding-left: 4px;
+  }
+}
+@media (max-width: 340px) {
+  .desk-tabs button {
+    padding-inline: 3px;
+    font-size: 11px;
   }
 }
 @media (max-width: 560px) {
@@ -916,46 +1100,12 @@ del {
 
 /* Outline and text scroll independently within the manuscript. */
 #outline {
-  flex: 0 0 clamp(154px, 24%, 230px);
   overflow: auto;
   border-right: 1px solid var(--line);
   padding: 34px 10px;
   font-size: 13px;
 }
-@container (max-width: 660px) {
-  #tools button:not(#outline-toggle) span {
-    display: none;
-  }
-  #tools button {
-    padding: 5px;
-  }
-  #tools .divider {
-    margin: 0 2px;
-  }
-}
 @container (max-width: 560px) {
-  #document-body {
-    flex-direction: column;
-  }
-  #outline {
-    flex: none;
-    max-height: 22dvh;
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
-    padding: 6px 12px;
-  }
-  #tools {
-    height: auto;
-    min-height: 58px;
-    flex-wrap: wrap;
-    padding: 5px 10px;
-    gap: 1px;
-  }
-  #type select {
-    font-size: 13px;
-    width: 97px;
-    padding-left: 4px;
-  }
   #editor {
     padding-top: 28px;
   }
@@ -963,24 +1113,10 @@ del {
     font-size: 2em;
   }
 }
-@container (max-width: 440px) {
-  #outline-toggle span {
-    display: none;
-  }
-}
-@container (max-width: 370px) {
-  #tools .divider {
-    display: none;
-  }
-  #tools button {
-    padding-inline: 3px;
-  }
-}
 
 /* Artefact library */
 
 #workspace {
-  flex: 0 0 clamp(314px, 27vw, 430px);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -988,11 +1124,6 @@ del {
   background: var(--pale);
   border-right: 1px solid var(--line);
   overflow-wrap: anywhere;
-}
-#outline-toggle[aria-expanded="true"],
-#library-toggle[aria-expanded="true"] {
-  color: var(--rust);
-  background: var(--tint);
 }
 #workspace .panel-top {
   padding: 16px 16px 10px 20px;
@@ -1347,26 +1478,10 @@ del {
   color: var(--rust);
   padding: 4px 0;
 }
-@media (max-width: 1300px) {
-  #workspace:not([hidden]) ~ #panel {
-    width: 305px;
-  }
-}
 @media (max-width: 1050px) {
   header {
     gap: 5px;
     padding: 0 16px;
-  }
-}
-@media (max-width: 740px) {
-  #workspace {
-    position: fixed;
-    left: 0;
-    top: 66px;
-    bottom: 0;
-    z-index: 6;
-    width: min(410px, 100%);
-    box-shadow: 8px 0 35px #33291114;
   }
 }
 @media (max-width: 800px) {
@@ -1392,9 +1507,7 @@ del {
   #save svg {
     display: none;
   }
-  #workspace {
-    width: 100%;
-  }
+
 }
 
 .deferred-task {
@@ -1437,75 +1550,113 @@ del {
   height: 14px;
   color: var(--sub);
 }
-#active-project {
-  font:
-    500 14px system-ui,
-    sans-serif;
+#active-project, .projects-label {
+  font: 500 14px system-ui, sans-serif;
   letter-spacing: normal;
   color: var(--sub);
-  max-width: 16vw;
+}
+#active-project {
+  max-width: 30vw;
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
 }
-#active-project:empty {
-  display: none;
-}
-#project-picker {
-  border: 1px solid var(--line);
+#project-picker, #project-options-dialog {
+  border: 0;
   padding: 0;
   background: var(--paper);
   color: var(--ink);
-  border-radius: 14px;
-  width: min(94vw, 460px);
-  max-height: 90dvh;
   overflow-wrap: anywhere;
 }
-#project-picker::backdrop {
+#project-options-dialog {
+  width: min(94vw, 460px);
+  border-radius: 14px;
+  padding: 20px;
+}
+#project-options-dialog .panel-top {
+  padding: 0 0 14px;
+}
+#project-options-dialog .actions {
+  margin-bottom: 12px;
+}
+#project-options-dialog::backdrop {
   background: #2925204a;
 }
-#project-picker section {
-  padding: 0 22px 18px;
-}
-#project-picker .panel-top {
-  padding: 12px 20px;
-  border-bottom: 1px solid var(--line);
-}
-#project-picker h3 {
-  margin: 20px 0 8px;
-  font-size: 15px;
-}
-#project-picker .actions {
-  margin: 8px 0;
-  flex-wrap: wrap;
-}
-#project-picker .actions button {
-  border: 1px solid var(--line);
-}
-#project-list {
-  max-height: 22vh;
-  overflow-y: auto;
-}
-#project-list button {
+#project-picker {
   width: 100%;
-  text-align: left;
-  justify-content: flex-start;
+  height: 100%;
+  max-width: none;
+  max-height: none;
 }
-#project-list button:disabled {
-  background: var(--pale);
-  color: var(--rust);
-  opacity: 1;
+#project-picker > section {
+  max-width: 900px;
+  padding: clamp(16px, 5vw, 72px) 20px;
+  margin: auto;
 }
-#project-name {
+#project-title {
+  font: bold clamp(24px, 4vw, 38px) var(--serif);
+  letter-spacing: -.03em;
+  margin: 0;
+}
+#project-picker .project-search {
+  position: sticky;
+  top: 0;
+  padding: 16px 0;
+  background: var(--paper);
+}
+#project-picker input {
   font: inherit;
   min-width: 0;
   flex: 1;
-  padding: 7px;
+  padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 6px;
 }
-#project-error {
+#project-picker h3 {
+  color: var(--sub);
+  font-size: 12px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  margin: 24px 0 10px;
+}
+.project-row {
+  display: flex;
+  align-items: center;
+  border-top: 1px solid var(--line);
+  padding: 6px 0;
+  color: var(--sub);
+}
+.project-open {
+  flex: 1;
+  min-width: 0;
+  justify-content: space-between;
+  text-align: left;
+  padding: 10px;
+  color: var(--ink);
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+.project-open strong, .project-open small {
+  display: block;
+  line-height: 1.65;
+}
+.project-open strong {
+  font-size: 16px;
+}
+.project-open[aria-current], .project-row button[title="Unpin"], #archive[aria-pressed="true"] {
   color: var(--rust);
+  background: var(--tint);
+}
+#project-error, #export-error {
+  color: var(--rust);
+}
+@media (max-width: 560px) {
+  #project-picker #project-search {
+    flex-basis: 100%;
+  }
+  .project-row button {
+    padding: 6px;
+  }
 }
 @media (max-width: 540px) {
   #projects {

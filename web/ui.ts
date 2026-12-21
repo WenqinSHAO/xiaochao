@@ -1,5 +1,9 @@
 export const $ = <T extends HTMLElement = HTMLElement>(q: string) => document.querySelector<T>(q)!;
 const paths: Record<string, string> = {
+  focus: "M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6",
+  more: "M5 12h.2M12 12h.2M19 12h.2M5 11v2m7-2v2m7-2v2",
+  pin: "m14 3 7 7-2 1-4 4-1 5-10-10 5-1 4-4zM9 15l-6 6",
+  archive: "M3 4h18v5H3zM5 9v11h14V9M10 13h4",
   picture: "M3 4h18v16H3zM3 17l6-6 4 4 3-3 5 5M16 8a1 1 0 1 0 2 0a1 1 0 1 0-2 0",
   refresh: "M20 5v6h-6M20 11a8 8 0 1 0-1 6",
   outline: "M3 5h18M8 10h13M8 15h13M3 20h18",

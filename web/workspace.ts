@@ -150,7 +150,7 @@ function highlight(pin: Pick<Pin, "start" | "end">, note?: string) {
 
 export function workspace(ui: {
   request: (path: string, data: object) => Promise<any>;
-  hideAssistant: () => void;
+  showLibrary: (open: boolean) => void;
   comment: (refs: Attachment, prefix: string) => void;
   jump: (id: string) => void;
 }) {
@@ -169,11 +169,8 @@ export function workspace(ui: {
     marks = "",
     rows = "";
   const positions = new Map<string, number>();
-  const compact = matchMedia("(max-width: 1050px)");
+  const compact = matchMedia("(max-width: 1159px)");
   const overlay = () => compact.matches;
-  compact.addEventListener("change", () => {
-    if (compact.matches && !panel.hidden) ui.hideAssistant();
-  });
   const error = (message = "") => {
     $("#source-error").textContent = message;
     $("#source-error").hidden = !message;
@@ -181,7 +178,7 @@ export function workspace(ui: {
   const problem = (e: unknown) => error(e instanceof Error ? e.message : String(e));
   function show(open = true) {
     panel.hidden = !open;
-    if (open && overlay()) ui.hideAssistant();
+    ui.showLibrary(open);
     $("#library-toggle").setAttribute("aria-expanded", String(open));
   }
   const close = () => show(false);

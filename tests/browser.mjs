@@ -136,6 +136,7 @@ try {
   await stop();
   await start();
   assert.deepEqual(await state(), undone);
+  await click("#assistant");
   await click("#log .context-link");
   assert.equal(
     await find("#inspector .model-input").textContent(),
@@ -161,6 +162,7 @@ try {
     await type(" Still blocked.");
     assert.match(await find("#error").textContent(), /locked/i);
     assert.equal((await state()).doc[2].text, lockedBefore);
+    await click("#assistant");
     await find("#log")
       .getByRole("button", { name: "Reject all remaining", exact: true })
       .click();
@@ -777,11 +779,10 @@ try {
     await saved();
     assert.equal((await state()).doc.at(-1).kind, "h4");
     assert.equal((await state()).doc.at(-1).text, "Deep heading");
-    await click("#outline-toggle");
+    if (await find("#outline").isHidden()) await click("#outline-toggle");
     assert.ok(await find('#outline button[data-level="h4"]').isVisible());
     await click("#outline-toggle");
-    await click("#projects");
-    await find("#project-list button").first().waitFor();
+    await click("#project-options");
     for (const format of ["md", "html"]) {
       const waiting = page.waitForEvent("download");
       await click("#export-" + format);

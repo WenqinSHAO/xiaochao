@@ -53,8 +53,15 @@ treats agent output as concrete proposals attached to it.
   appear in the manuscript; the Assistant panel shows counts and batch actions.
 - **Artefacts**: project text and SVG plots, imported references, assigned
   excerpts, portable annotations, and pictures shown in place in the manuscript.
-- **Projects and history**: isolated project folders, Markdown/HTML export,
-  grouped typing history, decision notes and verified undo/redo provenance.
+- **Projects and history**: a searchable library of isolated projects, pinned
+  and archived shelves, Markdown/HTML export, grouped typing history, decision
+  notes and verified undo/redo provenance.
+
+On wide screens the manuscript stays centred between two margins. Outline and
+Artefacts share the left. Ordinary notes use the right until the writer opens
+Assistant or History. These notes remain editable manuscript blocks, with the
+same IDs, undo history and context rules in either position. Focus clears the
+margins. Narrow screens use one panel at a time.
 
 ## Deliberately out of scope
 

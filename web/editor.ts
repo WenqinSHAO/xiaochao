@@ -331,11 +331,11 @@ export function editor(
       item.setAttribute("aria-current", current ? "location" : "false");
     }
   }
-  outlineToggle.onclick = () => {
-    outline.hidden = !outline.hidden;
-    outlineToggle.setAttribute("aria-expanded", String(!outline.hidden));
+  function showOutline(show: boolean) {
+    outline.hidden = !show;
+    outlineToggle.setAttribute("aria-expanded", String(show));
     updateOutline();
-  };
+  }
   function applyLink(): boolean {
     if (view.state.selection.empty) return true;
     const { from, to } = view.state.selection;
@@ -503,6 +503,9 @@ export function editor(
         const attrs: Record<string, string> = {};
         if (b.attrs.kind === "number") attrs["data-number"] = String(++number);
         else number = 0;
+        // Focus keeps ordinary notes quiet until the selection reaches them.
+        if (b.attrs.kind === "note" && pos < s.selection.to && pos + b.nodeSize > s.selection.from)
+          attrs["data-selected"] = "true";
         if (b.attrs.kind !== "note" && b.textContent.trim())
           attrs["data-block-number"] = String(++blockNumber);
         if (Object.keys(attrs).length)
@@ -690,6 +693,7 @@ export function editor(
     insertAfter,
     removeNote,
     jump,
+    showOutline,
     toolbar,
     view,
   };

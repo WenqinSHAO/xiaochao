@@ -16,35 +16,155 @@
         aria-haspopup="dialog"
         title="Writing projects"
       >
-        <svg viewBox="0 0 32 32" width="32" height="32" fill="currentColor" aria-hidden="true">
+        <svg
+          viewBox="0 0 32 32"
+          width="32"
+          height="32"
+          fill="currentColor"
+          aria-hidden="true"
+        >
           <path
             d="M3 5q8-1 12 4v20q-6-4-12-3zM17 9q5-5 12-4v5q-7 0-12 5zM17 17q5-5 12-5v5q-7 0-12 5zM17 24q5-5 12-5v7q-6-1-12 3z"
           /></svg
-        >Folio<span id="active-project"></span><i data-icon="down"></i>
+        >Folio<span class="projects-label">Projects</span
+        ><i data-icon="down"></i>
       </button>
       <button
-        id="library-toggle"
-        aria-label="Artefacts"
-        title="Artefacts"
-        aria-controls="workspace"
-        aria-expanded="false"
+        id="project-options"
+        aria-haspopup="dialog"
+        aria-label="Current project and export"
+        title="Current project and export"
       >
-        <i data-icon="library"></i><span>Artefacts</span>
+        <span id="active-project"></span><i data-icon="more"></i>
       </button>
       <span class="divider"></span><span id="save" role="status">Opening…</span>
       <div class="grow"></div>
       <button id="todos" aria-controls="tasks" aria-expanded="false" hidden>
         To-dos <small id="task-count"></small>
       </button>
-      <button id="history" title="Revision history">
-        <i data-icon="history"></i><span>History</span>
-      </button>
-      <button id="assistant" title="Toggle assistant" aria-controls="panel">
-        <i data-icon="panel"></i><span>Assistant</span>
+      <button id="focus" aria-pressed="false" aria-label="Focus" title="Focus">
+        <i data-icon="focus"></i><span>Focus</span>
       </button>
     </header>
     <div id="error" role="alert" hidden></div>
     <main>
+      <nav class="desk-tabs" id="materials" aria-label="Writing materials">
+        <button
+          id="outline-toggle"
+          aria-label="Outline"
+          title="Document outline"
+          aria-controls="outline"
+          aria-expanded="false"
+        >
+          <i data-icon="outline"></i><span>Outline</span>
+        </button>
+        <button
+          id="library-toggle"
+          aria-label="Artefacts"
+          title="Artefacts"
+          aria-controls="workspace"
+          aria-expanded="false"
+        >
+          <i data-icon="library"></i><span>Artefacts</span>
+        </button>
+      </nav>
+      <div id="tools" role="group" aria-label="Document tools">
+        <button id="undo" aria-label="Undo" title="Undo (Ctrl Z)">
+          <i data-icon="undo"></i>
+        </button>
+        <button id="redo" aria-label="Redo" title="Redo (Ctrl Shift Z)">
+          <i data-icon="redo"></i>
+        </button>
+        <span class="divider"></span>
+        <label id="type"
+          ><select aria-label="Block type">
+            <option value="p">Paragraph</option>
+            <option value="h1">Heading 1</option>
+            <option value="h2">Heading 2</option>
+            <option value="h3">Heading 3</option>
+            <option value="h4">Heading 4</option>
+            <option value="bullet">Bullet list</option>
+            <option value="number">Numbered</option>
+            <option value="note">Note</option></select
+          ><i data-icon="down"></i
+        ></label>
+        <span class="divider"></span>
+        <button data-format="strong" title="Bold (Ctrl B)" aria-label="Bold">
+          <b>B</b>
+        </button>
+        <button data-format="em" title="Italic (Ctrl I)" aria-label="Italic">
+          <i>I</i>
+        </button>
+        <button
+          data-format="strike"
+          title="Strikethrough (Ctrl Shift X)"
+          aria-label="Strikethrough"
+        >
+          <s>S</s>
+        </button>
+        <button
+          data-format="code"
+          title="Inline code (Ctrl E)"
+          aria-label="Inline code"
+        >
+          <code>&lt;/&gt;</code>
+        </button>
+        <button data-format="link" title="Link (Ctrl K)" aria-label="Link">
+          <i data-icon="link"></i>
+        </button>
+        <span class="divider"></span>
+        <button
+          data-kind="bullet"
+          title="Bulleted list"
+          aria-label="Bulleted list"
+        >
+          <i data-icon="bullet"></i>
+        </button>
+        <button
+          data-kind="number"
+          title="Numbered list"
+          aria-label="Numbered list"
+        >
+          <i data-icon="number"></i>
+        </button>
+        <button
+          id="picture"
+          title="Insert picture below this block"
+          aria-label="Insert picture"
+        >
+          <i data-icon="picture"></i>
+        </button>
+        <input
+          type="file"
+          id="picture-file"
+          accept=".png,.jpg,.jpeg,.gif,.webp,.svg"
+          hidden
+        />
+        <button data-kind="note" title="Toggle editorial note (Ctrl Alt N)">
+          <i data-icon="note"></i><span>Note</span>
+        </button>
+        <div class="grow"></div>
+        <button id="locate-command" hidden title="Go to active command">
+          <i data-icon="star"></i><span>Working…</span>
+        </button>
+      </div>
+      <nav class="desk-tabs" id="editorial" aria-label="Editorial tools">
+        <button id="notes" aria-label="Notes" title="Editorial notes">
+          <i data-icon="note"></i><span>Notes</span>
+        </button>
+        <button id="history" aria-label="History" title="Revision history">
+          <i data-icon="history"></i><span>History</span>
+        </button>
+        <button
+          id="assistant"
+          aria-label="Assistant"
+          title="Toggle assistant"
+          aria-controls="panel"
+        >
+          <i data-icon="panel"></i><span>Assistant</span>
+        </button>
+      </nav>
+      <nav id="outline" aria-label="Document headings" hidden></nav>
       <section id="workspace" aria-label="Artefacts" hidden>
         <div class="panel-top">
           <h2>Artefacts</h2>
@@ -78,12 +198,20 @@
           </div>
           <div id="annotation-warning" role="status" hidden></div>
           <div id="source-error" role="alert" hidden></div>
-          <div id="source-list" tabindex="0" aria-label="Browse artefacts"></div>
+          <div
+            id="source-list"
+            tabindex="0"
+            aria-label="Browse artefacts"
+          ></div>
           <div id="disk-status" role="status" hidden></div>
           <div id="reader" hidden>
             <div id="source-heading"></div>
             <small>Select a passage to comment or pin.</small>
-            <article id="source-body" tabindex="0" aria-label="Artefact text"></article>
+            <article
+              id="source-body"
+              tabindex="0"
+              aria-label="Artefact text"
+            ></article>
           </div>
           <div id="pin-bar" hidden>
             <small id="selection-size"></small>
@@ -107,68 +235,10 @@
         </div>
       </section>
       <section id="paper" aria-label="Manuscript">
-        <div id="tools" role="group" aria-label="Document tools">
-          <button
-            id="outline-toggle"
-            aria-label="Outline"
-            title="Document outline"
-            aria-controls="outline"
-            aria-expanded="false"
-          >
-            <i data-icon="outline"></i><span>Outline</span>
-          </button>
-          <span class="divider"></span>
-          <button id="undo" aria-label="Undo" title="Undo (Ctrl Z)">
-            <i data-icon="undo"></i>
-          </button>
-          <button id="redo" aria-label="Redo" title="Redo (Ctrl Shift Z)">
-            <i data-icon="redo"></i>
-          </button>
-          <span class="divider"></span>
-          <label id="type"
-            ><select aria-label="Block type">
-              <option value="p">Paragraph</option>
-              <option value="h1">Heading 1</option>
-              <option value="h2">Heading 2</option>
-              <option value="h3">Heading 3</option>
-              <option value="h4">Heading 4</option>
-              <option value="bullet">Bullet list</option>
-              <option value="number">Numbered</option>
-              <option value="note">Note</option></select
-            ><i data-icon="down"></i
-          ></label>
-          <span class="divider"></span>
-          <button data-format="strong" title="Bold (Ctrl B)" aria-label="Bold"><b>B</b></button>
-          <button data-format="em" title="Italic (Ctrl I)" aria-label="Italic"><i>I</i></button>
-          <button data-format="strike" title="Strikethrough (Ctrl Shift X)" aria-label="Strikethrough"><s>S</s></button>
-          <button data-format="code" title="Inline code (Ctrl E)" aria-label="Inline code"><code>&lt;/&gt;</code></button>
-          <button data-format="link" title="Link (Ctrl K)" aria-label="Link"><i data-icon="link"></i></button>
-          <span class="divider"></span>
-          <button data-kind="bullet" title="Bulleted list" aria-label="Bulleted list">
-            <i data-icon="bullet"></i>
-          </button>
-          <button data-kind="number" title="Numbered list" aria-label="Numbered list">
-            <i data-icon="number"></i>
-          </button>
-          <button id="picture" title="Insert picture below this block" aria-label="Insert picture">
-            <i data-icon="picture"></i>
-          </button>
-          <input type="file" id="picture-file" accept=".png,.jpg,.jpeg,.gif,.webp,.svg" hidden />
-          <button data-kind="note" title="Toggle editorial note (Ctrl Alt N)">
-            <i data-icon="note"></i><span>Note</span>
-          </button>
-          <div class="grow"></div>
-          <button id="locate-command" hidden title="Go to active command">
-            <i data-icon="star"></i><span>Working…</span>
-          </button>
-        </div>
-        <div id="document-body">
-          <nav id="outline" aria-label="Document headings" hidden></nav>
-          <div id="writing">
-            <section id="tasks" aria-label="To-do list" hidden></section>
-            <div id="editor"></div>
-            <footer id="count"></footer>
-          </div>
+        <div id="writing">
+          <section id="tasks" aria-label="To-do list" hidden></section>
+          <div id="editor"></div>
+          <footer id="count"></footer>
         </div>
       </section>
       <aside id="panel" hidden>
@@ -181,6 +251,7 @@
             <i data-icon="close"></i>
           </button>
         </div>
+        <nav id="note-list" aria-label="Editorial notes" hidden></nav>
         <section id="log" aria-label="Conversation"></section>
         <section id="compose">
           <div class="box">
@@ -195,13 +266,22 @@
             <div class="send-row">
               <small id="scope">Draft · project files · notes</small>
               <div class="grow"></div>
-              <button id="send" class="primary" aria-label="Send" title="Send (Ctrl Enter)">
+              <button
+                id="send"
+                class="primary"
+                aria-label="Send"
+                title="Send (Ctrl Enter)"
+              >
                 <i data-icon="up"></i>
               </button>
             </div>
           </div>
           <div class="privacy">
-            <button id="preview-context" class="context-link" aria-haspopup="dialog">
+            <button
+              id="preview-context"
+              class="context-link"
+              aria-haspopup="dialog"
+            >
               Preview context
             </button>
           </div>
@@ -209,40 +289,69 @@
         <section id="timeline" aria-label="Revision history" hidden></section>
       </aside>
     </main>
-    <dialog id="project-picker" aria-labelledby="project-title">
+    <dialog id="project-options-dialog" aria-labelledby="options-title">
       <div class="panel-top">
-        <h2 id="project-title">Writing projects</h2>
+        <h2 id="options-title">Current project</h2>
         <div class="grow"></div>
         <form method="dialog">
-          <button aria-label="Close projects"><i data-icon="close"></i></button>
+          <button aria-label="Close project options">
+            <i data-icon="close"></i>
+          </button>
         </form>
       </div>
+      <div id="active-folder"></div>
+      <div class="actions">
+        <button id="export-md">Export Markdown</button>
+        <button id="export-html">Export HTML</button>
+      </div>
+      <small
+        >HTML embeds pictures. Markdown links to project files. Notes and
+        conversations stay in Folio.</small
+      >
+      <p id="export-error" role="alert"></p>
+    </dialog>
+    <dialog id="project-picker" aria-labelledby="project-title">
       <section>
-        <h3>Current project</h3>
-        <div id="active-folder"></div>
         <div class="actions">
-          <button id="export-md">Export Markdown</button>
-          <button id="export-html">Export HTML</button>
+          <h2 id="project-title">Writing projects</h2>
+          <div class="grow"></div>
+          <form method="dialog">
+            <button>Back to draft <i data-icon="close"></i></button>
+          </form>
         </div>
-        <small
-          >HTML embeds pictures. Markdown links to project files. Notes and conversations stay in
-          Folio.</small
-        >
-        <h3>Continue writing</h3>
-        <div id="project-list"></div>
-        <h3>New project</h3>
-        <form id="create-project" class="actions">
+        <div class="actions project-search">
           <input
-            required
-            id="project-name"
-            aria-label="Project name"
-            maxlength="80"
-            placeholder="Project name"
+            type="search"
+            id="project-search"
+            aria-label="Search projects and headings"
+            placeholder="Search projects and headings"
+            autofocus
           />
-          <button class="primary">Create</button>
+          <button id="archive" aria-pressed="false">Archive</button>
+          <button
+            class="primary"
+            id="new-project"
+            aria-expanded="false"
+            aria-controls="create-project"
+          >
+            New project
+          </button>
+        </div>
+        <form id="create-project" hidden>
+          <div class="actions">
+            <input
+              required
+              id="project-name"
+              aria-label="Project name"
+              maxlength="80"
+              placeholder="Project name"
+            />
+            <button type="submit" class="primary">Create</button>
+          </div>
+          <small id="projects-folder"></small>
         </form>
-        <small id="projects-folder"></small>
         <p id="project-error" role="alert"></p>
+        <div id="project-list"></div>
       </section>
     </dialog>
     <dialog id="inspector" aria-labelledby="inspector-title">
@@ -250,7 +359,9 @@
         <h2 id="inspector-title">Context preview</h2>
         <div class="grow"></div>
         <form method="dialog">
-          <button aria-label="Close context" autofocus><i data-icon="close"></i></button>
+          <button aria-label="Close context" autofocus>
+            <i data-icon="close"></i>
+          </button>
         </form>
       </div>
       <div id="context-body"></div>
@@ -266,23 +377,31 @@
             stroke-linecap="round"
             stroke-linejoin="round"
           >
-            <path d="M17 67 49 53 60 54 88 39 104 46 114 44 156 66M112 67l26-13 12 1 32-14 40 24" />
+            <path
+              d="M17 67 49 53 60 54 88 39 104 46 114 44 156 66M112 67l26-13 12 1 32-14 40 24"
+            />
             <path
               d="M21 66 64 58 76 60 95 56 132 67M144 67l43-13 30 12M9 67h221M33 72h42m83 1h55M50 80h37m64 1h38M84 91h41m13-3h15M103 96h33"
             />
-            <path d="M45 32q5-2 9 2 3-5 9-5M75 21q4 0 7 3 2-4 7-4" fill="none" />
+            <path
+              d="M45 32q5-2 9 2 3-5 9-5M75 21q4 0 7 3 2-4 7-4"
+              fill="none"
+            />
           </g>
           <g stroke="#534f45" fill="#534f45" stroke-linejoin="round">
             <path d="M84 75q30 3 62-1l-9 7H94Z" />
-            <path d="M98 76v-9h29v9m-19 0v-8m10 0v8m-23-9 7-3h22l7 3z" fill="#f6f5f0" />
+            <path
+              d="M98 76v-9h29v9m-19 0v-8m10 0v8m-23-9 7-3h22l7 3z"
+              fill="#f6f5f0"
+            />
             <path d="M105 64V51l10 4-10 2" />
             <path d="m88 85 48-1" fill="none" />
           </g>
         </svg>
         <h3>Work on a passage</h3>
         <p>
-          Click a paragraph to discuss it or request a revision. You can keep writing while you
-          wait.
+          Click a paragraph to discuss it or request a revision. You can keep
+          writing while you wait.
         </p>
       </div>
     </template>

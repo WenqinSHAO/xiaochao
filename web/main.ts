@@ -147,7 +147,7 @@ const assistantAccess = { document: true, notes: true, projectAccess: true };
 const prompt = $<HTMLTextAreaElement>("#prompt"),
   panel = $("#panel"),
   log = $("#log");
-const narrow = () => window.matchMedia("(max-width:840px)").matches;
+const narrow = () => window.matchMedia("(max-width:740px)").matches;
 const active = (r: Run) => ["working", "ready", "conflict"].includes(r.status);
 const same = (b: Block | undefined, c: Block) =>
   b?.id === c.id && b.text === c.text && b.kind === c.kind;
@@ -214,6 +214,7 @@ let side: ReturnType<typeof workspace>;
 const sourceNotes = new Map<string, Pin[]>();
 function updateReader() {
   side?.update(ed.get(), sourceNotes, runs);
+  if (notesOpen) noteList();
 }
 let rev = 0,
   adapter = "",
@@ -221,6 +222,7 @@ let rev = 0,
   ed: ReturnType<typeof editor>;
 let busy = false,
   historyOpen = false,
+  notesOpen = false,
   pending = false,
   dirty = false,
   failed = false;
@@ -740,19 +742,58 @@ function poll() {
   }, 400);
 }
 
-function openPanel(show: boolean, history = false) {
-  if (show && side?.overlay()) side.close();
-  historyOpen = history && show;
-  panel.hidden = !show;
-  $("#assistant").setAttribute("aria-expanded", String(show && !historyOpen));
-  $("#history").setAttribute("aria-pressed", String(historyOpen));
-  $("#panel-title").textContent = historyOpen ? "Revision history" : "Assistant";
-  $("#timeline").hidden = !historyOpen;
-  $("#adapter").textContent = historyOpen ? "" : adapter;
-  log.hidden = historyOpen;
+const desk = $("main");
+const wide = matchMedia("(min-width: 1160px)");
+let outlineWanted = wide.matches;
+let marginNotes = true;
 
+function layout() {
+  const margins = wide.matches && panel.hidden && marginNotes;
+  desk.classList.toggle("margin-notes", margins);
+  $("#notes").setAttribute("aria-pressed", String(margins || notesOpen));
+  ed.showOutline(outlineWanted && !side.visible() && (wide.matches || !!panel.hidden));
+}
+function focusMode(enabled: boolean) {
+  desk.classList.toggle("focused", enabled);
+  $("#focus").setAttribute("aria-pressed", String(enabled));
+  $("#focus span").textContent = enabled ? "Exit focus" : "Focus";
+  $("#focus").title = enabled ? "Exit focus" : "Focus";
+}
+function noteList() {
+  const list = $("#note-list");
+  list.replaceChildren();
+  const commands = new Set(runs.filter((r) => r.shortcut !== "note").map((r) => r.commandId));
+  for (const b of ed.get()) {
+    if (b.kind !== "note" || commands.has(b.id)) continue;
+    const item = button(b.text || "Empty note", () => {
+      openPanel(false);
+      ed.jump(b.id, true);
+    });
+    list.append(item);
+  }
+  if (!list.childElementCount)
+    list.append(el("p", "Use @note in the manuscript to leave an editorial note.", "side-empty"));
+}
+function openPanel(show: boolean, history = false, notes = false) {
+  if (show) {
+    focusMode(false);
+    if (side.overlay() && side.visible()) side.close();
+  }
+  historyOpen = history && show;
+  notesOpen = notes && show;
+  panel.hidden = !show;
+  const chat = show && !historyOpen && !notesOpen;
+  $("#assistant").setAttribute("aria-expanded", String(chat));
+  $("#history").setAttribute("aria-pressed", String(historyOpen));
+  $("#panel-title").textContent = historyOpen ? "Revision history" : notesOpen ? "Notes" : "Assistant";
+  $("#timeline").hidden = !historyOpen;
+  $("#note-list").hidden = !notesOpen;
+  if (notesOpen) noteList();
+  $("#adapter").textContent = chat ? adapter : "";
+  log.hidden = !chat;
+  layout();
   compose();
-  if (show && !historyOpen) log.scrollTop = log.scrollHeight;
+  if (chat) log.scrollTop = log.scrollHeight;
 }
 function pendingProposals() {
   return runs.some(
@@ -775,7 +816,7 @@ function compose() {
   $("#todos").hidden = !count;
   $<HTMLButtonElement>("#preview-context").disabled = busy;
   prompt.disabled = busy || failed || !!w;
-  $("#compose").hidden = historyOpen || !!w;
+  $("#compose").hidden = historyOpen || notesOpen || !!w;
   $("#pending-notice").hidden = !blocked;
   $("#pending-notice").textContent = blocked
     ? "You can discuss pending proposals or request changes to other paragraphs."
@@ -1432,6 +1473,9 @@ function decorations(doc: Node) {
       sourceNotes.has(id) && parseShortcut(node.textContent, id)?.kind === "todo"
         ? "Queue to-do"
         : "Ask Assistant";
+    if (!task && !sourceNotes.has(id)) {
+      out.push(Decoration.node(pos, pos + node.nodeSize, { class: "editorial-note" }));
+    }
     if (!task && sourceNotes.has(id)) {
       out.push(
         Decoration.node(pos, pos + node.nodeSize, {
@@ -2110,6 +2154,7 @@ async function boot() {
       await flush();
       if (failed || dirty || pending) throw Error("Save your writing before switching.");
     },
+    (id) => ed.jump(id),
   );
   commandVersion = state.commandVersion ?? 0;
   rev = state.rev;
@@ -2131,10 +2176,50 @@ async function boot() {
   });
   side = workspace({
     request,
-    hideAssistant: () => openPanel(false),
+    showLibrary: (open) => {
+      if (open) focusMode(false);
+      if (open && !wide.matches) openPanel(false);
+      else layout();
+    },
     comment,
     jump: (id) => ed.jump(id, true),
   });
+  $("#outline-toggle").onclick = () => {
+    outlineWanted = !!$("#outline").hidden;
+    if (side.visible()) side.close();
+    if (!wide.matches) openPanel(false);
+    layout();
+  };
+  $("#outline").onclick = (e) => {
+    if (narrow() && (e.target as Element).closest("button")) {
+      outlineWanted = false;
+      layout();
+    }
+  };
+  $("#notes").onclick = () => {
+    if (wide.matches) {
+      marginNotes = !desk.classList.contains("margin-notes");
+      openPanel(false);
+    } else openPanel(!notesOpen, false, true);
+  };
+  wide.addEventListener("change", () => {
+    outlineWanted = wide.matches;
+    if (notesOpen || (side.visible() && !wide.matches)) openPanel(false);
+    else layout();
+  });
+  $("#focus").onclick = () => {
+    focusMode(!desk.classList.contains("focused"));
+    ed.view.focus();
+  };
+  // Handle Focus before ProseMirror's Escape binding selects the parent node.
+  ed.view.dom.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !e.isComposing && desk.classList.contains("focused")
+        && !ed.view.dom.querySelector(".shortcut-menu")) {
+      e.preventDefault();
+      e.stopPropagation();
+      focusMode(false);
+    }
+  }, true);
   updateReader();
   $("#locate-command").onclick = () => {
     if (side.overlay()) side.close();
@@ -2152,7 +2237,7 @@ async function boot() {
     tasksOpen = !tasksOpen;
     taskList();
   };
-  $("#assistant").onclick = () => openPanel(!!panel.hidden || historyOpen);
+  $("#assistant").onclick = () => openPanel(!!panel.hidden || historyOpen || notesOpen);
   $("#history").onclick = () => historyView().catch((e) => alertUser(e.message));
   $("#close").onclick = () => {
     openPanel(false);
@@ -2187,7 +2272,8 @@ async function boot() {
       !e.isComposing &&
       !document.querySelector("dialog[open]")
     ) {
-      if (side.visible() && panel.hidden) side.close();
+      if (desk.classList.contains("focused")) focusMode(false);
+      else if (side.visible() && panel.hidden) side.close();
       else openPanel(false);
       ed.view.focus();
     }
@@ -2195,10 +2281,12 @@ async function boot() {
   ed.toolbar();
   updateCount();
   saved();
-  openPanel(
-    !narrow() && !runs.at(-1)?.commandId && (state.doc.some((b) => !!b.text) || !!runs.length),
-  );
+  openPanel(false);
   conversation();
+  if (history.state?.project === projectToken && history.state.heading) {
+    ed.jump(history.state.heading);
+    history.replaceState(null, "");
+  }
   if (working()) poll();
   window.setInterval(() => void refreshPictures(), 2000);
   window.addEventListener("focus", () => void refreshPictures());

@@ -289,6 +289,39 @@ class Tools(unittest.TestCase):
 
 
 class ProjectSwitch(unittest.TestCase):
+    def test_project_shelf_and_heading_previews(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            projects = Projects(root, False, 0)
+            self.addCleanup(projects.close)
+            projects.open("Winter #1", True)
+            doc = [dict(id="h", kind="h1", text="Winter"),
+                   dict(id="n", kind="note", text="Private"),
+                   dict(id="p", kind="p", text="Draft"),
+                   dict(id="s", kind="h3", text="The orchard")]
+            projects.store.change(dict(op="save", rev=1, doc=doc), "Test")
+            before = projects.store.state()
+            projects.organize("Winter #1", "pinned")
+            item = projects.list()["choices"][-1]
+            self.assertEqual(item["headings"], [doc[0], doc[3]])
+            self.assertGreater(item["edited"], 0)
+            self.assertEqual(item["shelf"], "pinned")
+            doc[-1]["text"] = "Pear trees"
+            projects.store.change(dict(op="save", rev=before["rev"], doc=doc), "Test")
+            self.assertEqual(projects.list()["choices"][-1]["headings"][-1], doc[-1])
+            projects.organize("Winter #1", "archived")
+            projects.close()
+            projects = Projects(root, False, 0)
+            self.addCleanup(projects.close)
+            self.assertEqual(projects.list()["choices"][-1]["shelf"], "archived")
+            projects.organize("Winter #1", "recent")
+            projects.open("Winter #1", False)
+            self.assertEqual(projects.store.state()["doc"], doc)
+            self.assertEqual(projects.store.state()["rev"], before["rev"] + 1)
+            for name, shelf in (("../outside", "recent"), ("Winter #1", "delete")):
+                with self.assertRaises(Invalid):
+                    projects.organize(name, shelf)
+
     def test_boundary_and_lock(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

@@ -10,6 +10,14 @@ Folio is a local, single-editor writing workspace. You write in a clean manuscri
 
 A chat-style agent tends to pull the draft into its own context and hand back a full rewrite; over time the agent writes the whole thing. Folio keeps the manuscript in place: ask at the exact paragraph with `@now`, or use Assistant for broader work. The agent proposes changes only for that location, only the proposed block locks for review, and you keep writing everywhere else. Nothing is applied until you **Accept**.
 
+## Finding your place
+
+- **Projects** opens the full library. Search project names and headings, then press Enter to open the first result. A matching heading takes you straight to that section. Pin ongoing work or move completed projects to **Archive**. **Restore** returns them to the active list. Neither action moves or deletes files.
+- The **…** beside the project name shows its folder and exports the public draft as Markdown or HTML.
+- **Outline** and **Artefacts** share the left side. Switch between them to consult a source without losing your place in it.
+- On wide screens, edit ordinary notes in the right margin. **Notes** toggles them inline. **Assistant** and **History** use that margin when opened. Source comments, commands and review cards stay inline. Smaller screens offer a **Notes** list with links into the manuscript.
+- **Focus** clears the sides. Press Escape to return. On wide screens, a margin note reappears when the selection reaches it.
+
 ## Run it
 
 Requires Linux or macOS, Python 3.10+, Node 22+ and npm.

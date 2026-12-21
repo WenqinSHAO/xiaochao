@@ -102,6 +102,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/projects":
             if data["op"] == "list":
                 return projects.list()
+            if data["op"] == "organize":
+                projects.organize(data["name"], data["shelf"])
+                return {}
             if data["op"] not in ("create", "open"):
                 raise Invalid("Unknown project operation.")
             projects.open(data["name"], data["op"] == "create")

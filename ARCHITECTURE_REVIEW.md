@@ -85,6 +85,13 @@ isolate databases and files under `Folio Projects/`. [Exports](web/projects.ts)
 omit editorial blocks and include only public text and pictures; annotations
 travel with files separately from publication content.
 
+The project browser reads the latest revision through a read-only SQLite
+connection for each project and caches its public headings and edit time until
+the database file changes. Listing a project never starts its agent or triggers
+run recovery. The home database holds a `project_shelf` table keyed by project
+folder name for pinning and archiving. These settings are local to the library,
+independent of manuscript revisions and invisible to the agent.
+
 ## Records and the RSI surface
 
 Folio deliberately records enough to inspect, replay and improve its own

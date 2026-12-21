@@ -4,10 +4,25 @@ import hashlib
 import os
 import sqlite3
 import threading
+import zlib
+from contextlib import closing
 
 from .agent import Agent
 from .project import PROJECTS, component
-from .store import Invalid, Store, require
+from .store import Invalid, Store, require, unpack
+
+
+def summary(path):
+    """Read only the latest public headings. Opening a Store would recover live runs."""
+    try:
+        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=0.1)) as db:
+            at, data = db.execute("SELECT at,doc FROM revisions ORDER BY id DESC LIMIT 1").fetchone()
+        headings = [dict(id=b["id"], text=b["text"].strip(), kind=b["kind"])
+                    for b in unpack(data) if b["kind"] in ("h1", "h2", "h3", "h4") and b["text"].strip()]
+        return dict(edited=float(at), headings=headings)
+    except (sqlite3.Error, OSError, TypeError, ValueError, KeyError, AttributeError, zlib.error):
+        # A busy or damaged project must not block browsing the others.
+        return dict(edited=None, headings=[])
 
 
 class Projects:
@@ -21,6 +36,11 @@ class Projects:
         self.lock = threading.RLock()
         self.handle = None
         self.open("", False)
+        self.catalog = self.store.path
+        self.summaries = {}
+        with closing(sqlite3.connect(self.catalog)) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS project_shelf(
+                          name TEXT PRIMARY KEY, shelf TEXT NOT NULL)""")
 
     def close(self):
         if self.handle:
@@ -29,14 +49,44 @@ class Projects:
     def info(self):
         return dict(name=self.name, root=str(self.store.root), token=self.token)
 
-    def list(self):
-        choices = [dict(name="", title=self.home.name + (" · Demo" if self.demo else ""))]
+    def paths(self):
+        yield "", self.catalog
         if self.folder.is_dir() and not self.folder.is_symlink():
             for child in sorted(self.folder.iterdir(), key=lambda p: p.name.casefold()):
                 path = child / "manuscript.sqlite"
                 if (component(child.name) and not child.is_symlink() and path.is_file()
                         and not path.is_symlink()):
-                    choices.append(dict(name=child.name, title=child.name))
+                    yield child.name, path
+
+    def organize(self, name, shelf):
+        require(shelf in ("recent", "pinned", "archived"), "Unknown project shelf.")
+        require(any(key == name for key, _ in self.paths()), "Unknown project.")
+        try:
+            with closing(sqlite3.connect(self.catalog)) as db, db:
+                db.execute("INSERT OR REPLACE INTO project_shelf VALUES (?,?)", (name, shelf))
+        except sqlite3.Error as exc:
+            raise Invalid("Could not save your project list.") from exc
+
+    def list(self):
+        try:
+            with closing(sqlite3.connect(self.catalog)) as db:
+                shelves = dict(db.execute("SELECT name,shelf FROM project_shelf"))
+        except sqlite3.Error as exc:
+            raise Invalid("Could not read your project list.") from exc
+        choices = []
+        cache = {}
+        for name, path in self.paths():
+            try:
+                info = path.stat()
+            except OSError:
+                continue
+            signature = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            details = self.summaries.get(signature) or summary(path)
+            if details["edited"] is not None:
+                cache[signature] = details
+            title = name or self.home.name + (" · Demo" if self.demo else "")
+            choices.append(dict(name=name, title=title, shelf=shelves.get(name, "recent"), **details))
+        self.summaries = cache
         return dict(choices=choices, folder=str(self.folder))
 
     def open(self, name, create):
