@@ -184,7 +184,7 @@ export function workspace(ui: {
   const close = () => show(false);
   $("#library-toggle").onclick = () => {
     show(!!panel.hidden);
-    if (!panel.hidden && !list.hidden) list.focus();
+    if (!panel.hidden && reader.hidden) list.focus();
     if (!panel.hidden) void load({ op: "list" }).catch(problem);
   };
   $("#workspace-close").onclick = close;
@@ -339,11 +339,15 @@ export function workspace(ui: {
   function view(next: "read" | "list") {
     clearSelection();
     reader.hidden = next !== "read";
-    list.hidden = next !== "list";
+    $("#library").classList.toggle("reading", next === "read");
     sourcePicker.hidden = $("#browse").hidden = reader.hidden;
-    $("#import-files").hidden = $("#project-root").hidden = !reader.hidden;
     sourcePicker.value = active?.path || "";
+    markCurrentFile();
     diskStatus();
+  }
+  function markCurrentFile() {
+    for (const file of list.querySelectorAll("button"))
+      file.setAttribute("aria-current", String(!reader.hidden && file.title === active?.path));
   }
   function showSource(s: Source, pin?: Pin) {
     if (active) positions.set(active.id, reader.scrollTop);
@@ -404,6 +408,7 @@ export function workspace(ui: {
         ),
       );
     if (!reader.hidden && active) sourcePicker.value = active.path;
+    markCurrentFile();
     diskStatus();
     $("#source-compose").hidden = !pins.length;
     $("#pin-count").textContent = pins.length + " pinned excerpt" + (pins.length === 1 ? "" : "s");

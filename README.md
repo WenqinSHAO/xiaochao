@@ -14,7 +14,7 @@ A chat-style agent tends to pull the draft into its own context and hand back a 
 
 - **Projects** opens the full library. Search project names and headings, then press Enter to open the first result. A matching heading takes you straight to that section. Pin ongoing work or move completed projects to **Archive**. **Restore** returns them to the active list. Neither action moves or deletes files.
 - The **…** beside the project name shows its folder and exports the public draft as Markdown or HTML.
-- **Outline** and **Artefacts** share the left side. Switch between them to consult a source without losing your place in it.
+- **Outline** and **Artefacts** share the left side. Switch between them to consult a source without losing your place in it. When there's room, the file list stays beside the open reference.
 - On wide screens, edit ordinary notes in the right margin. **Notes** toggles them inline. **Assistant** and **History** use that margin when opened. Source comments, commands and review cards stay inline. Smaller screens offer a **Notes** list with links into the manuscript.
 - **Focus** clears the sides. Press Escape to return. On wide screens, a margin note reappears when the selection reaches it.
 

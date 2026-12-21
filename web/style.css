@@ -128,12 +128,15 @@ footer,
   text-align: center;
   overflow-wrap: anywhere;
 }
-/* The middle column stays put when either margin changes contents. */
+/* Let the manuscript grow more slowly than the window. Equal sides keep it
+   centred as tools open, even when the editor spans the notes margin. */
 main {
-  --wing: clamp(264px, calc((100vw - 786px) / 2), 420px);
+  --measure: clamp(710px, 436px + 20vw, 880px);
+  --gutter: clamp(38px, 2.75vw, 72px);
+  --wing: max(264px, (100vw - var(--measure)) / 2 - var(--gutter));
+  --note-width: min(400px, var(--wing) - 36px);
   flex: 1;
-  width: min(100%, 1626px);
-  margin: 0 auto;
+  width: 100%;
   display: grid;
   grid-template-columns: var(--wing) minmax(0, 1fr) var(--wing);
   grid-template-rows: auto minmax(0, 1fr);
@@ -177,7 +180,7 @@ main {
   flex: 1;
   min-width: 0;
   overflow: auto;
-  padding: 0 38px;
+  padding: 0 var(--gutter);
 }
 main.focused :is(#outline, #workspace, #panel) {
   display: none;
@@ -207,7 +210,7 @@ main.focused .desk-tabs {
     grid-column: 2 / 4;
   }
   :is(.margin-notes, .focused) #writing {
-    padding-right: calc(var(--wing) + 38px);
+    padding-right: calc(var(--wing) + var(--gutter));
   }
   :is(.margin-notes, .focused) .ProseMirror {
     display: flow-root;
@@ -218,8 +221,8 @@ main.focused .desk-tabs {
   ) {
     float: right;
     clear: right;
-    width: calc(var(--wing) - 36px);
-    margin: 0 calc(-1 * var(--wing) - 14px) 0 0;
+    width: var(--note-width);
+    margin: 0 calc(-1 * var(--note-width) - var(--gutter) - 12px) 0 0;
     padding: 4px 12px;
     background: transparent;
     border-left: 2px solid #d6aa59;
@@ -243,7 +246,7 @@ main.focused .desk-tabs {
 }
 #editor,
 footer {
-  max-width: 710px;
+  max-width: var(--measure);
   margin: auto;
 }
 #tools {
@@ -292,7 +295,7 @@ select {
   outline: none;
   min-height: 50vh;
   position: relative;
-  font: 20px/1.76 var(--serif);
+  font: clamp(20px, 15px + 0.36vw, 22px)/1.76 var(--serif);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   white-space: break-spaces;
@@ -962,7 +965,7 @@ del {
   position: sticky;
   top: 0;
   z-index: 2;
-  max-width: 710px;
+  max-width: var(--measure);
   margin: 0 auto;
   box-shadow: 0 6px 20px #211a1114;
 }
@@ -1117,6 +1120,7 @@ del {
 /* Artefact library */
 
 #workspace {
+  container: artefacts / inline-size;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1132,6 +1136,7 @@ del {
 #reader {
   overflow: auto;
   min-height: 0;
+  min-width: 0;
   padding: 6px 15px 20px;
 }
 #outline button,
@@ -1168,11 +1173,14 @@ del {
   color: var(--sub);
   line-height: 1.6;
 }
-#library {
+#library,
+#file-view {
   display: flex;
-  flex-direction: column;
   flex: 1;
   min-height: 0;
+}
+#library {
+  flex-direction: column;
 }
 .library-bar {
   display: flex;
@@ -1200,6 +1208,45 @@ del {
 #source-list,
 #reader {
   flex: 1;
+}
+/* The same file tree and reader stay mounted through a resize. */
+@container artefacts (width < 580px) {
+  #library.reading :is(#project-root, #import-files, #source-list) {
+    display: none;
+  }
+}
+@container artefacts (width >= 580px) {
+  #file-view {
+    --tree: min(34%, 310px);
+  }
+  #library.reading :is(#sources, #browse) {
+    display: none;
+  }
+  #library.reading #source-list {
+    flex: 0 0 var(--tree);
+    border-right: 1px solid var(--line);
+    padding-inline: 8px;
+  }
+  #source-list button[aria-current="true"] {
+    color: var(--rust);
+    background: var(--tint);
+  }
+  #library.reading #source-list button small {
+    display: none;
+  }
+  #file-view #reader {
+    padding-inline: max(20px, (100% - var(--tree) - 720px) / 2);
+  }
+}
+@media (min-width: 1800px) {
+  #outline {
+    max-width: 440px;
+    padding-inline: 18px;
+    font-size: 14px;
+  }
+  #log, #timeline, #compose {
+    padding-inline: max(24px, (100% - 720px) / 2);
+  }
 }
 #project-root {
   flex: 1;
@@ -1589,9 +1636,17 @@ del {
   max-height: none;
 }
 #project-picker > section {
-  max-width: 900px;
+  max-width: clamp(900px, 78vw, 1600px);
   padding: clamp(16px, 5vw, 72px) 20px;
   margin: auto;
+}
+#project-list > section {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 540px), 1fr));
+  column-gap: 36px;
+}
+#project-list h3 {
+  grid-column: 1 / -1;
 }
 #project-title {
   font: bold clamp(24px, 4vw, 38px) var(--serif);

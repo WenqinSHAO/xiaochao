@@ -82,6 +82,19 @@ try {
   assert.ok(await find("#panel").isHidden());
   const editor = await find("#editor").boundingBox();
   assert.ok((await find(".ProseMirror [data-kind=note]").boundingBox()).x > editor.x + editor.width);
+  let priorWidth = editor.width;
+  for (const width of [1440, 1920, 2560, 3440]) {
+    await page.setViewportSize({ width, height: 900 });
+    const text = await find("#editor").boundingBox();
+    const note = await find(".editorial-note").boundingBox();
+    assert.equal((await find("main").boundingBox()).width, width);
+    assert.ok(Math.abs(text.x + text.width / 2 - width / 2) < 1);
+    assert.ok(text.width <= 880 && (width > 2560 || text.width > priorWidth));
+    assert.ok(note.x > text.x + text.width && note.x + note.width <= width);
+    assert.ok(await find("#writing").evaluate((el) => el.scrollWidth <= el.clientWidth));
+    priorWidth = text.width;
+  }
+  await page.setViewportSize({ width: 1366, height: 900 });
   await shot("writing-desk");
   const headingTop = (await find(".ProseMirror h2").boundingBox()).y;
   await click("#focus");
@@ -176,6 +189,25 @@ try {
   assert.equal((await find("#editor").boundingBox()).x, editor.x);
   assert.equal((await find("#editor").boundingBox()).width, editor.width);
   await shot("sources");
+  await page.setViewportSize({ width: 2560, height: 1080 });
+  assert.ok(await find("#source-list").isVisible());
+  assert.ok(await find("#sources").isHidden());
+  const tree = await find("#source-list").boundingBox();
+  const file = await find("#reader").boundingBox();
+  const panel = await find("#panel").boundingBox();
+  assert.ok(tree.x + tree.width <= file.x && file.width > 350);
+  assert.equal(panel.x + panel.width, 2560);
+  assert.equal((await find("#editor").boundingBox()).width, priorWidth);
+  await click('#source-list button[title="Field notes.md"]');
+  await find("#source-body strong").waitFor();
+  assert.equal(await find('#source-list button[aria-current="true"]').getAttribute("title"), "Field notes.md");
+  await click('#source-list button[title="Timetable.csv"]');
+  await find("#source-body td").first().waitFor();
+  await page.setViewportSize({ width: 1920, height: 900 });
+  assert.ok(await find("#source-list").isHidden());
+  assert.ok(await find("#sources").isVisible());
+  assert.equal(await find("#sources").inputValue(), tableId);
+  assert.equal(await find("#pinned .pin-row").count(), 2);
   for (const width of [1366, 1200, 1051, 960, 768]) {
     await page.setViewportSize({ width, height: 900 });
     if (width <= 1050) await find("#panel").waitFor({ state: "hidden" });
