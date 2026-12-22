@@ -362,6 +362,16 @@ try {
     await type("@now 渡口是什么意思？");
     await press("Enter");
     await find("#elapsed").waitFor();
+    const markerStyle = await find(".scope-marker").first().evaluate((node) => {
+      const label = getComputedStyle(node, "::after");
+      const number = getComputedStyle(node, "::before");
+      return [label.content, label.whiteSpace, label.height, number.content, node.dataset.blockNumber];
+    });
+    assert.equal(markerStyle[0], '"Command context"');
+    assert.equal(markerStyle[1], "nowrap");
+    assert.equal(markerStyle[2], "17px");
+    assert.equal(markerStyle[3], '"' + markerStyle[4] + '"');
+    await shot("command-context");
     await type("@now Please wait");
     await press("Enter");
     await saved();

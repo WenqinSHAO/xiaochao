@@ -599,14 +599,35 @@ details {
   padding-left: 12px;
   margin-left: -12px;
 }
-.ProseMirror .target.working::before {
+.ProseMirror .target.working {
+  padding-top: 25px;
+}
+.ProseMirror .target.working::after {
   content: attr(data-working);
-  display: block;
-  font:
-    600 12px/1.7 "Lato",
-    sans-serif;
+  position: absolute;
+  top: 4px;
+  left: 12px;
+  max-width: calc(100% - 24px);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font: 600 12px/17px "Lato", system-ui, sans-serif;
   letter-spacing: 0.02em;
   color: var(--rust);
+  pointer-events: none;
+  user-select: none;
+}
+.ProseMirror .target.working[data-block-number]::before {
+  top: calc(25px + 0.42em);
+}
+/* The status occupies ::after, so keep the list marker beside the text. */
+.ProseMirror .target.working:is([data-kind="bullet"], [data-kind="number"]) {
+  display: list-item;
+  list-style-position: inside;
+  list-style-type: "•  ";
+}
+.ProseMirror .target.working[data-kind="number"]::marker {
+  content: attr(data-number) ".  ";
 }
 .ProseMirror .review {
   font: 17px/1.6 var(--serif);
@@ -1249,6 +1270,9 @@ del {
   }
 }
 #project-root {
+  display: block;
+  padding-inline: 4px;
+  min-width: 0;
   flex: 1;
   direction: ltr;
   text-align: left;
@@ -1608,26 +1632,44 @@ del {
   text-overflow: ellipsis;
   overflow: hidden;
 }
-#project-picker, #project-options-dialog {
+#project-picker, #project-options-dialog, #file-options {
   border: 0;
   padding: 0;
   background: var(--paper);
   color: var(--ink);
   overflow-wrap: anywhere;
 }
-#project-options-dialog {
+#project-options-dialog, #file-options {
   width: min(94vw, 460px);
   border-radius: 14px;
   padding: 20px;
 }
-#project-options-dialog .panel-top {
+#project-options-dialog .panel-top, #file-options .panel-top {
   padding: 0 0 14px;
 }
 #project-options-dialog .actions {
   margin-bottom: 12px;
 }
-#project-options-dialog::backdrop {
+#project-options-dialog::backdrop, #file-options::backdrop {
   background: #2925204a;
+}
+#file-path {
+  margin: 12px 0 18px;
+  padding: 10px 12px;
+  background: var(--pale);
+  border-radius: 6px;
+  font: 13px/1.6 ui-monospace, monospace;
+  user-select: all;
+}
+#file-message {
+  color: var(--rust);
+  margin: 12px 0 0;
+}
+#file-message:empty { display: none; }
+#source-heading button {
+  font-size: 12px;
+  color: var(--rust);
+  padding: 0 5px;
 }
 #project-picker {
   width: 100%;

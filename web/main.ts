@@ -1440,7 +1440,7 @@ function decorations(doc: Node) {
       label = marked.has(id)
         ? w.adapter + " drafting"
         : !marked.size && id === near
-          ? "Near active command"
+          ? "Command context"
           : "";
     }
     if (!label && proposed.has(id)) label = "Proposed change";

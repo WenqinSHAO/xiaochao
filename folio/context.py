@@ -247,14 +247,16 @@ def model_context(run):
                  "proposed as command targets. Keep explicit revision targets fixed.")
     if run.get("fileAccess"):
         if run.get("projectAccess"):
-            task += (" Use list_project, search_project and read_artefact for relevant supporting files, "
-                     "including static SVG plots, and read_image to view project PNG, JPEG, GIF or WebP images.")
+            task += (" Use list_project, search_project and read_artefact for relevant project files of any type. "
+                     "Use read_image to view PNG, JPEG, GIF or WebP and read_artefact for SVG plots.")
         else:
             task += " Use read_artefact for relative paths named in this instruction or created this turn."
         if run["context"].get("fileMatch"):
             task += (" fileMatch suggests a possible typo. If it fits the request, use the suggested "
                      "path for reads and mention the match. Ask if ambiguous.")
-        task += (" Consult named sources before drafting. Search long files with search_artefact, then read relevant ranges. If a necessary file "
+        task += (" Consult named sources before drafting. Search long files with search_artefact, then read relevant ranges. "
+                 "Read extracted PDF and Office text when available. For base64 results offsets count bytes. "
+                 "Do not infer content you cannot decode. If a necessary file "
                  "is missing, report that promptly and ask for its exact path before drafting.")
     if run.get("sources"):
         task += " Use read_source to see more around a linked selection from its saved version."

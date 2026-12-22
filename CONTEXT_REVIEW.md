@@ -74,5 +74,5 @@ web searches and final structured output. See [agent.py](folio/agent.py).
 gaps, clipped text, highlighted selection, shared notes, and later tool reads.
 Raw request details show the exact user JSON, developer instructions, response
 schema and offered tools. Read entries record what Folio supplied and what tools
-returned; image reads retain metadata, not image bytes. These records cannot
+returned. For images and binary ranges, the inspector retains metadata and omits the raw payload. These records cannot
 prove what the model attended to.

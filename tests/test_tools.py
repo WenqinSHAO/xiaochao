@@ -1,4 +1,7 @@
+import base64
 import json
+import shutil
+import zipfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -109,6 +112,75 @@ class Tools(unittest.TestCase):
             with self.assertRaises((Invalid, LibraryError)):
                 self.read("read_artefact", path=path, offset=0)
 
+    def test_any_file_stays_in_project_scope(self):
+        private = [".secret", "demo.lock", "demo.sqlite-journal", "notes.folio.md",
+                   "node_modules/data", "Folio Projects/Other/draft.pdf", ".hidden/data.bin"]
+        for path in private:
+            file = self.root / path
+            file.parent.mkdir(exist_ok=True, parents=True)
+            file.write_text("PRIVATE")
+        (self.root / "hardlink").hardlink_to(self.root / ".secret")
+        (self.root / "shortcut").symlink_to(self.root / ".hidden")
+        (self.root / "alias").symlink_to(self.root / ".secret")
+        (self.root / "db.sqlite").write_text("Allowed")
+        self.start(projectAccess=True)
+        self.assertEqual(self.read("list_project", start=0)["paths"], ["db.sqlite"])
+        self.assertEqual(self.read("search_artefact", path="db.sqlite", query="Allowed",
+                                   offset=0)["matches"][0]["preview"], "Allowed")
+        with self.assertRaises(Invalid):
+            self.read("open_external", path="db.sqlite")
+        with patch("folio.project.subprocess.Popen") as opener:
+            for path in private + ["hardlink", "shortcut/data.bin", "alias", "../outside", "/etc/passwd",
+                                   "manuscript.sqlite", "manuscript.sqlite-wal", "manuscript.sqlite-shm"]:
+                with self.subTest(path=path):
+                    with self.assertRaises((Invalid, LibraryError)):
+                        self.read("read_artefact", path=path, offset=0)
+                    with self.assertRaises(LibraryError):
+                        self.store.artefacts(dict(op="show_folder", path=path))
+            opener.assert_not_called()
+
+    @patch("folio.project.subprocess.Popen")
+    def test_desktop_actions(self, opener):
+        opener.return_value.wait.return_value = 0
+        path = self.store.root / "Trip notes" / "Ferry & rail.pdf"
+        path.parent.mkdir()
+        path.write_bytes(b"%PDF-")
+        def action(op, item):
+            self.store.artefacts(dict(op=op, path=item["path"], version=item["version"]))
+            return opener.call_args.args[0]
+        item, = self.store.artefacts(dict(op="tree"))["items"]
+        self.assertTrue(item["canOpen"])
+        with patch("folio.project.sys.platform", "linux"):
+            self.assertEqual(action("open_external", item), ["xdg-open", str(path)])
+            self.assertEqual(action("show_folder", item), ["xdg-open", str(path.parent)])
+            self.store.artefacts(dict(op="show_folder", path=""))
+            self.assertEqual(opener.call_args.args[0], ["xdg-open", str(self.store.root)])
+        with patch("folio.project.sys.platform", "darwin"):
+            self.assertEqual(action("open_external", item), ["open", str(path)])
+            self.assertEqual(action("show_folder", item), ["open", "-R", str(path)])
+        opener.reset_mock()
+        path.chmod(0o700)
+        with self.assertRaisesRegex(LibraryError, "changed"):
+            action("show_folder", item)
+        item, = self.store.artefacts(dict(op="tree"))["items"]
+        self.assertFalse(item["canOpen"])
+        with self.assertRaisesRegex(LibraryError, "containing folder"):
+            action("open_external", item)
+        opener.assert_not_called()
+        opener.side_effect = FileNotFoundError
+        with self.assertRaisesRegex(LibraryError, "file manager"):
+            action("show_folder", item)
+
+    def test_annotations_hidden_after_rename_or_growth(self):
+        file = self.root / "notes.any"
+        file.write_text("Public\n\n<!-- folio:v1 " + "b"*32 + "\nPRIVATE\n-->\n")
+        self.start(projectAccess=True)
+        self.assertEqual(self.read("read_artefact", path=file.name, offset=0)["text"], "Public")
+        with file.open("ab") as stream:
+            stream.truncate(9_000_000)
+        page = self.read("read_artefact", path=file.name, offset=55)
+        self.assertNotIn(b"PRIVATE", base64.b64decode(page["base64"]))
+
     def test_svg_plots_are_available_to_project_tools(self):
         (self.root / "plots").mkdir()
         svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>harbor plot</text></svg>'
@@ -127,7 +199,8 @@ class Tools(unittest.TestCase):
         self.store.update(self.run["id"], result=dict(answer="done"))
         typo = self.start(prompt="Review plots/covr.svg")
         self.assertEqual(typo["context"]["fileMatch"]["suggestion"], "plots/cover.svg")
-        self.assertEqual(self.store.artefacts(dict(op="tree"))["items"], [])
+        self.assertEqual([x["path"] for x in self.store.artefacts(dict(op="tree"))["items"]],
+                         ["plots/cover.svg"])
 
     def test_raster_images_can_be_viewed_with_read_image(self):
         (self.root / "plots").mkdir()
@@ -137,8 +210,8 @@ class Tools(unittest.TestCase):
         from folio.tools import readers
         self.assertIn("read_image", {tool["name"] for tool in readers(r)})
         self.assertEqual(self.read("list_project", start=0)["paths"], ["plots/cover.png"])
-        with self.assertRaises(LibraryError):
-            self.read("read_artefact", path="plots/cover.png", offset=0)
+        raw = self.read("read_artefact", path="plots/cover.png", offset=0)
+        self.assertEqual(base64.b64decode(raw["base64"]), png)
         image = self.read("read_image", path="plots/cover.png")
         self.assertEqual((image["path"], image["mime"], image["bytes"]),
                          ("plots/cover.png", "image/png", len(png)))
@@ -161,6 +234,80 @@ class Tools(unittest.TestCase):
         self.read("read_image", path="plots/cover.png")
         with self.assertRaisesRegex(LibraryError, "at most 4"):
             self.read("read_image", path="plots/cover.png")
+
+    def test_any_extension_text_search_and_binary_ranges(self):
+        data = bytes(range(256)) * 30
+        (self.root / "sample.xyz").write_bytes(data)
+        (self.root / "LICENSE").write_text("The crossing")
+        (self.root / "research.py").write_text("print('the crossing')")
+        (self.root / "readme.rtf").write_bytes("渡口".encode("utf-16"))
+        r = self.start(prompt="Check sample.xyz")
+        with self.assertRaises(Invalid):
+            self.read("read_artefact", path="LICENSE", offset=0)
+        result = bytearray()
+        offset = 0
+        while offset is not None:
+            page = self.read("read_artefact", path="sample.xyz", offset=offset)
+            self.assertEqual(page["offset"], len(result))
+            self.assertEqual(page["length"], len(data))
+            result.extend(base64.b64decode(page["base64"]))
+            offset = page.get("nextOffset")
+        self.assertEqual(result, data)
+        self.assertTrue(all("base64" not in step["result"]
+                            for step in self.store.state()["runs"][-1]["reads"]))
+        self.store.update(r["id"], result=dict(answer="done"))
+        self.start(projectAccess=True)
+        self.assertEqual(self.read("list_project", start=0)["paths"],
+                         ["LICENSE", "readme.rtf", "research.py", "sample.xyz"])
+        self.assertEqual(self.read("read_artefact", path="readme.rtf", offset=0)["text"], "渡口")
+        self.assertEqual(self.read("read_artefact", path="LICENSE", offset=4)["text"], "crossing")
+        result = self.read("search_project", start=0, query="crossing")
+        self.assertEqual([r["path"] for r in result["results"]], ["LICENSE", "research.py"])
+        with (self.root / "large.bin").open("wb") as stream:
+            stream.seek(20_000_000)
+            stream.write(b"tail")
+        page = self.read("read_artefact", path="large.bin", offset=20_000_000)
+        self.assertEqual(base64.b64decode(page["base64"]), b"tail")
+        self.assertNotIn("nextOffset", page)
+
+    def test_office_text_and_binary_fallback(self):
+        with zipfile.ZipFile(self.root / "source.docx", "w") as archive:
+            archive.writestr("word/document.xml", "<d><p><t>First </t><t>crossing</t></p></d>")
+            archive.writestr("word/comments.xml", "<p>Not the document</p>")
+        with zipfile.ZipFile(self.root / "slides.pptx", "w") as archive:
+            for i in [10, 2]:
+                archive.writestr(f"ppt/slides/slide{i}.xml", f"<s><p>Slide {i}</p></s>")
+        with zipfile.ZipFile(self.root / "times.xlsx", "w") as archive:
+            archive.writestr("xl/sharedStrings.xml", "<sst><si><t>Ferry</t></si></sst>")
+            archive.writestr("xl/worksheets/sheet1.xml",
+                             '<s><row><c r="A1" t="s"><v>0</v></c><c r="B1"><v>6</v></c></row></s>')
+        (self.root / "broken.docx").write_bytes(b"PK\0")
+        self.start(projectAccess=True)
+        def read(name):
+            return self.read("read_artefact", path=name, offset=0)
+        self.assertEqual(read("source.docx")["text"], "First crossing")
+        slides = read("slides.pptx")["text"]
+        self.assertLess(slides.index("Slide 2"), slides.index("Slide 10"))
+        self.assertIn("A1=Ferry\tB1=6", read("times.xlsx")["text"])
+        self.assertIn("base64", read("broken.docx"))
+        self.assertEqual(self.read("search_artefact", path="source.docx", query="crossing",
+                                   offset=0)["matches"][0]["preview"], "First crossing")
+
+    @unittest.skipUnless(shutil.which("pdftotext"), "Optional PDF text extraction")
+    def test_pdf_text(self):
+        pdf = (b"%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+               b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+               b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] "
+               b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj\n"
+               b"4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n"
+               b"5 0 obj << /Length 44 >> stream\nBT /F1 14 Tf 50 150 Td (Ferry notes) Tj ET\n"
+               b"endstream\nendobj\ntrailer << /Root 1 0 R /Size 6 >>\n%%EOF")
+        (self.root / "paper.pdf").write_bytes(pdf)
+        self.start(projectAccess=True)
+        self.assertIn("Ferry notes", self.read("read_artefact", path="paper.pdf", offset=0)["text"])
+        with patch("folio.artefact_reader.pdf_text", side_effect=FileNotFoundError):
+            raw = self.read("read_artefact", path="paper.pdf", offset=0)
+            self.assertEqual(base64.b64decode(raw["base64"]), pdf)
 
     def test_codex_receives_inline_image_content_item(self):
         (self.root / "plots").mkdir()

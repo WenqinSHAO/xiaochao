@@ -151,6 +151,7 @@ def library(db, root, data):
         check("run" not in data, "Chat replies remain in the conversation.")
         opened = save_file(db, root, title, kind, raw, url)
     elif op == "read":
+        check(project.visible(data["path"], project.database_name(db)), "Choose a project file.")
         opened = read_file(db, root, data["path"])
     elif op == "pin":
         ref = selection(db, root, data)
@@ -167,7 +168,7 @@ def library(db, root, data):
         opened = snapshot(db, root, data["id"])
     else:
         check(op == "list", "Unknown library operation.")
-    result = dict(root=str(root), items=project.scan(root), pins=excerpts(db))
+    result = dict(root=str(root), items=project.scan(root, project.database_name(db)), pins=excerpts(db))
     if opened:
         owner = db.execute("SELECT id FROM annotation_owner").fetchone()[0]
         if db.execute("SELECT 1 FROM annotation_exports WHERE path=?", (opened["path"],)).fetchone():

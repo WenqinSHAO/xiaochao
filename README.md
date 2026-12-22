@@ -18,6 +18,14 @@ A chat-style agent tends to pull the draft into its own context and hand back a 
 - On wide screens, edit ordinary notes in the right margin. **Notes** toggles them inline. **Assistant** and **History** use that margin when opened. Source comments, commands and review cards stay inline. Smaller screens offer a **Notes** list with links into the manuscript.
 - **Focus** clears the sides. Press Escape to return. On wide screens, a margin note reappears when the selection reaches it.
 
+## Working with project files
+
+Click the folder path in **Artefacts** to add files of any format through your file manager. Select a file to read it in Folio or see its full path and desktop actions. **File options** also opens those actions from the reader. Choose **Show in folder** to locate the file or **Open in default app** to launch it on the computer running Folio. Executables and launchers have the folder action only.
+
+With project access, either agent can request any listed file. Keep credentials and unrelated private material outside the project. Folio excludes hidden paths, links, other Folio projects, internal state, annotation sidecars and `node_modules`.
+
+The agent can search text across extensions, extract text from common Office and OpenDocument files, and read PDF text when `pdftotext` is installed. It can view PNG, JPEG, GIF and WebP images. Other binary files and files over 8 MB are available in byte ranges. The agent may be unable to interpret these or read scanned pages.
+
 ## Run it
 
 Requires Linux or macOS, Python 3.10+, Node 22+ and npm.

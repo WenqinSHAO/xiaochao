@@ -134,7 +134,10 @@ revised. Discussion turns have no Folio navigation or file tools.
 | `manuscript_outline`, `search_manuscript`, `read_passage` | Read frozen manuscript | Bounded/paged; complete read blocks become edit targets. |
 | `read_editorial`, `read_decisions` | Read larger editorial collections or past decision summaries | Reasons remain local; conflicts/reversals distinguished. |
 | `mark_edit_scope` | Set/replace editing locks | Advisory scope; grants no edit rights. |
-| `list_project`, `search_project`, `read_artefact`, `search_artefact`, `read_source` | Read project text/SVG, citations and source excerpts | Scoped by project access or named/suggested path; digests flag changes; annotations stripped. |
+| `list_project`, `search_project` | List visible files of every format and search available text | Requires project access. Search skips binary ranges. |
+| `read_artefact`, `search_artefact` | Read any permitted file and search text including SVG, PDF and Office extracts | Project access or named, suggested or newly created path. Text pages hold up to 4,000 characters. Binary and over-8-MB files return up to 3,000 bytes encoded as base64 with byte offsets. Digests flag changes. Folio annotations are excluded. |
+| `read_source` | Read around a linked excerpt | Uses its saved version. |
+| `open_external`, `show_folder` | Open a file or locate it on the desktop | Browser actions only. The server checks the current project and file version. Executables and launchers can only be located. |
 | `read_image` | View project PNG/JPEG/GIF/WebP | Same path permissions; ≤5 MB, ≤4 per turn; sends validated image inline to the model; history stores metadata only. SVG plots are read as XML via `read_artefact`. |
 | `write_artefact` | Create a project file | Create-only inside the project root; `.md`, `.txt`, `.csv`, `.tsv`, static `.svg`; numbered copy on collision; ≤20 files/turn; unavailable to single-block revisions/follow-ups. |
 | DeepSeek `web_search`, `web_fetch` | Read external web/search results | DeepSeek Search/Fetch APIs; clipped and recorded in View context; disable with `DEEPSEEK_WEB_TOOLS=0`. |

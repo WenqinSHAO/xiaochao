@@ -51,8 +51,9 @@ treats agent output as concrete proposals attached to it.
 - **Assistant**: one prompt, one send action. It researches, answers, discusses
   pending work and proposes coordinated changes across the draft. Pending cards
   appear in the manuscript; the Assistant panel shows counts and batch actions.
-- **Artefacts**: project text and SVG plots, imported references, assigned
-  excerpts, portable annotations, and pictures shown in place in the manuscript.
+- **Artefacts** lists project files of any format with folder and default-app
+  actions. Text references support assigned excerpts and portable annotations.
+  Pictures can appear in the manuscript.
 - **Projects and history**: a searchable library of isolated projects, pinned
   and archived shelves, Markdown/HTML export, grouped typing history, decision
   notes and verified undo/redo provenance.

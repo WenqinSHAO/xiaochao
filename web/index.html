@@ -182,7 +182,7 @@
         </div>
         <div id="library">
           <div class="library-bar">
-            <span id="project-root"></span>
+            <button id="project-root" aria-label="Open project folder"></button>
             <button id="browse" hidden>← Files</button>
             <select id="sources" aria-label="Choose artefact" hidden></select>
             <input
@@ -347,6 +347,22 @@
         <p id="project-error" role="alert"></p>
         <div id="project-list"></div>
       </section>
+    </dialog>
+    <dialog id="file-options" aria-labelledby="file-title">
+      <div class="panel-top">
+        <h2 id="file-title"></h2>
+        <div class="grow"></div>
+        <form method="dialog">
+          <button aria-label="Close file details" autofocus><i data-icon="close"></i></button>
+        </form>
+      </div>
+      <small id="file-info"></small>
+      <div id="file-path" dir="ltr"></div>
+      <div class="actions">
+        <button id="file-open" class="primary">Open in default app</button>
+        <button id="file-folder">Show in folder</button>
+      </div>
+      <p id="file-message" role="status"></p>
     </dialog>
     <dialog id="inspector" aria-labelledby="inspector-title">
       <div class="panel-top">

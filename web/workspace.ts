@@ -13,6 +13,7 @@ export type Pin = {
   note: string;
 };
 type Item = { path: string; version: string; kind: string; title: string };
+type DiskFile = Item & { bytes: number; canOpen: boolean };
 type Annotation = {
   id: string;
   quote: string;
@@ -32,7 +33,7 @@ type Source = Item & {
   url: string;
   rows?: string[][];
 };
-type Library = { root: string; items: Item[]; pins: Pin[]; source?: Source };
+type Library = { root: string; items: DiskFile[]; pins: Pin[]; source?: Source };
 type Selection = Pick<Pin, "source" | "start" | "end" | "text"> & { body?: string };
 type SourceTask = {
   undone?: boolean;
@@ -49,6 +50,10 @@ const label: Record<string, string> = {
   link: "Web link",
 };
 const size = (text: string) => Array.from(text).length;
+function fileType(item: DiskFile) {
+  const suffix = item.title.match(/\.([^./]{1,12})$/)?.[1];
+  return label[item.kind] || suffix?.toUpperCase() || "File";
+}
 
 function external(a: HTMLAnchorElement) {
   if (!/^https?:\/\//i.test(a.getAttribute("href") || "")) a.removeAttribute("href");
@@ -161,7 +166,7 @@ export function workspace(ui: {
     files = $<HTMLInputElement>("#source-file"),
     sourceBody = $("#source-body");
   let active: Source | undefined, selection: Selection | undefined;
-  let items: Item[] = [],
+  let items: DiskFile[] = [],
     pins: Pin[] = [];
   const collapsed = new Set<string>();
   let comments: { id: string; text: string; refs: Pin[]; status?: string }[] = [];
@@ -176,6 +181,34 @@ export function workspace(ui: {
     $("#source-error").hidden = !message;
   };
   const problem = (e: unknown) => error(e instanceof Error ? e.message : String(e));
+  $("#project-root").onclick = () => {
+    error();
+    void ui.request("/library", { op: "show_folder", path: "" }).catch(problem);
+  };
+  function fileDetails(item: DiskFile, message = "") {
+    const dialog = $<HTMLDialogElement>("#file-options");
+    const launch = $<HTMLButtonElement>("#file-open");
+    const folder = $<HTMLButtonElement>("#file-folder");
+    $("#file-title").textContent = item.title;
+    $("#file-info").textContent = fileType(item) + " · " + item.bytes.toLocaleString() + " bytes";
+    $("#file-path").textContent = $("#project-root").textContent + "/" + item.path;
+    $("#file-message").textContent = item.canOpen ? message : "Inspect this file in its containing folder.";
+    launch.hidden = !item.canOpen;
+    async function desktop(op: string) {
+      launch.disabled = folder.disabled = true;
+      try {
+        await ui.request("/library", { op, path: item.path, version: item.version });
+        dialog.close();
+      } catch (e) {
+        $("#file-message").textContent = (e as Error).message;
+      } finally {
+        launch.disabled = folder.disabled = false;
+      }
+    }
+    launch.onclick = () => void desktop("open_external");
+    folder.onclick = () => void desktop("show_folder");
+    dialog.showModal();
+  }
   function show(open = true) {
     panel.hidden = !open;
     ui.showLibrary(open);
@@ -357,6 +390,11 @@ export function workspace(ui: {
     view("read");
     const heading = $("#source-heading");
     heading.replaceChildren(el("strong", s.title));
+    heading.append(button("File options", () => {
+      const current = items.find((file) => file.path === s.path);
+      if (current) fileDetails(current);
+      else error("This file is no longer in the project.");
+    }));
     if (s.url) {
       const a = document.createElement("a");
       a.href = s.url;
@@ -397,13 +435,13 @@ export function workspace(ui: {
           dirs.set(key, folder);
         }
       }
-      entry(dirs.get(prefix)!, item.title, item.path, label[item.kind]);
+      entry(dirs.get(prefix)!, item.title, item.path, fileType(item));
     }
     if (!items.length)
       list.append(
         el(
           "p",
-          "Drop files or paste a link here. Files in this folder appear automatically.",
+          "Import text or paste a link. For other file types, open the project folder above and add files there.",
           "side-empty",
         ),
       );
@@ -430,7 +468,7 @@ export function workspace(ui: {
     loaded = true;
     error();
     $("#project-root").textContent = result.root;
-    $("#project-root").title = result.root;
+    $("#project-root").title = "Open project folder · " + result.root;
     items = result.items;
     pins = result.pins;
     render();
@@ -439,7 +477,19 @@ export function workspace(ui: {
   function open(id: string, pin?: Pin) {
     show();
     if (pin) void load({ op: "open", id }, pin).catch(problem);
-    else if (id) void load({ op: "read", path: id }).catch(problem);
+    else if (id) {
+      const item = items.find((file) => file.path === id);
+      if (item?.kind === "file") {
+        sourcePicker.value = active?.path || "";
+        fileDetails(item);
+        return;
+      }
+      void load({ op: "read", path: id }).catch((e) => {
+        sourcePicker.value = active?.path || "";
+        if (item) fileDetails(item, e.message);
+        else problem(e);
+      });
+    }
     else {
       if (active) positions.set(active.id, reader.scrollTop);
       active = undefined;

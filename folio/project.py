@@ -1,9 +1,12 @@
-"""Filesystem project. Only open allowed regular files below the selected directory."""
+"""Project files. Discovery and read access are independent of the write formats."""
 from difflib import get_close_matches
 import hashlib
 import os
 import re
 import stat
+import subprocess
+import sys
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -30,7 +33,7 @@ DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
 def component(name):
-    return (name and not name.startswith(".") and name not in ("node_modules", PROJECTS)
+    return (name and not name.startswith(".") and name.casefold() not in ("node_modules", PROJECTS.casefold())
             and not re.search(r'[\\/\x00-\x1f]', name))
 
 
@@ -49,38 +52,61 @@ def version(info):
     return f"{info.st_ino}-{info.st_size}-{info.st_mtime_ns}-{info.st_ctime_ns}"
 
 
-def scan(root, *, extensions=KINDS):
+def database_name(db):
+    return Path(db.execute("PRAGMA database_list").fetchone()[2]).name if db else ""
+
+
+def visible(relative, database=""):
+    """Keep Folio state, sidecars and other projects out of every public file operation."""
+    if not isinstance(relative, str) or not all(component(p) for p in relative.split("/")):
+        return False
+    name = relative.rsplit("/", 1)[-1].casefold()
+    if name.endswith(".folio.md") or name in ("demo.lock", "manuscript.lock"):
+        return False
+    return not any(name == db + tail for db in ("demo.sqlite", "manuscript.sqlite", database.casefold())
+                   if db for tail in ("", "-journal", "-wal", "-shm"))
+
+
+def can_launch(path, info):
+    return not (info.st_mode & 0o111 or path.casefold().endswith(
+        (".desktop", ".command", ".app", ".workflow", ".action", ".scpt", ".jar", ".exe")))
+
+
+def scan(root, database=""):
     files = []
     for folder, dirs, names, fd in os.fwalk(root, follow_symlinks=False):
         dirs[:] = [d for d in dirs if component(d)]
         for name in names:
-            item_kind = extensions.get(Path(name).suffix.lower())
-            if not component(name) or not item_kind or name.casefold().endswith(".folio.md"):
+            if not visible(name, database):
                 continue
             try:
                 info = os.stat(name, dir_fd=fd, follow_symlinks=False)
             except OSError:
                 continue
-            if stat.S_ISREG(info.st_mode):
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
                 relative = (Path(folder) / name).relative_to(root).as_posix()
-                files.append(dict(path=relative, title=name, kind=item_kind, version=version(info)))
+                files.append(dict(path=relative, title=name, kind=kind(name) or "file",
+                                  bytes=info.st_size, canOpen=can_launch(name, info), version=version(info)))
     return sorted(files, key=lambda f: f["path"].casefold())
 
 
-def path_hint(root, instruction):
+def path_hint(root, instruction, database=""):
     """Offer at most one close filename in the same folder. Leave source selection to Codex."""
+    def file_type(path):
+        suffix = Path(path).suffix.lower()
+        return TOOL_KINDS.get(suffix, suffix)
+
     candidates = [s for s in re.findall(r"[\w/-]+(?:\.[\w-]+)+", instruction)
-                  if TOOL_KINDS.get(Path(s).suffix.lower()) and len(s) <= 256]
+                  if len(s) <= 256 and visible(s, database)]
     if candidates:
-        paths = {f["path"] for f in scan(root, extensions=TOOL_KINDS)}
+        paths = {f["path"] for f in scan(root, database)}
         for path in candidates[:8]:
             if path in paths:
                 continue
             folder, _, name = path.rpartition("/")
-            kind = TOOL_KINDS.get(Path(path).suffix.lower())
+            kind = file_type(path)
             siblings = [p.rpartition("/")[2] for p in paths
-                        if p.rpartition("/")[0] == folder
-                        and TOOL_KINDS.get(Path(p).suffix.lower()) == kind]
+                        if p.rpartition("/")[0] == folder and file_type(p) == kind]
             matches = get_close_matches(name, siblings, n=2, cutoff=.9)
             if len(matches) == 1:
                 return dict(missing=path, suggestion=folder + "/" + matches[0] if folder else matches[0])
@@ -91,7 +117,9 @@ def path_hint(root, instruction):
 def parent(root, relative, create=False, *, extensions=KINDS):
     check(isinstance(relative, str), "Choose a project file.")
     parts = relative.split("/")
-    check(all(component(p) for p in parts) and Path(relative).suffix.lower() in extensions, "Use a supported relative file path in the project.")
+    check(all(component(p) for p in parts) and
+          (Path(relative).suffix.lower() in extensions if extensions is not None
+           else not create and visible(relative)), "Use a supported relative file path in the project.")
     try:
         fd = os.open(root, DIRECTORY)
         try:
@@ -111,16 +139,54 @@ def parent(root, relative, create=False, *, extensions=KINDS):
         raise LibraryError("Cannot access this project file. Check its location and permissions.") from exc
 
 
-def bytes_of(root, relative, *, extensions=KINDS):
+@contextmanager
+def regular_file(root, relative, *, extensions=None):
     with parent(root, relative, extensions=extensions) as (fd, name):
         handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
         with os.fdopen(handle, "rb") as stream:
             info = os.fstat(handle)
-            check(stat.S_ISREG(info.st_mode), "Choose a regular file.")
-            data = stream.read(8_000_001)
-            check(len(data) <= 8_000_000, "File exceeds the reading limit.")
+            check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "Choose a regular file without links.")
+            yield stream, info
             check(version(info) == version(os.fstat(handle)), "File changed while opening. Try again.")
+
+
+def bytes_of(root, relative, *, extensions=KINDS):
+    with regular_file(root, relative, extensions=extensions) as (stream, info):
+        data = stream.read(8_000_001)
+        check(len(data) <= 8_000_000, "File exceeds the reading limit.")
     return data, version(info)
+
+
+def desktop(root, relative, expected, reveal, database):
+    """Only invoked by the authenticated browser. Never offered as an agent tool."""
+    path = root
+    args = ["open" if sys.platform == "darwin" else "xdg-open"]
+    if relative != "" or not reveal:
+        check(visible(relative, database), "Choose a project file.")
+        with regular_file(root, relative) as (_, info):
+            check(expected == version(info), "The file changed. Refresh Artefacts first.")
+            check(reveal or can_launch(relative, info), "Open the containing folder to inspect this file.")
+            path = root / relative
+            check(path.resolve() == path and version(path.lstat()) == expected,
+                  "The file moved. Refresh Artefacts first.")
+        if reveal:
+            if sys.platform == "darwin":
+                args.append("-R")
+            else:
+                path = path.parent
+    args.append(str(path))
+    message = "Could not open this location. Use the displayed path in your file manager."
+    try:
+        process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            check(process.wait(timeout=1) == 0, message)
+        except subprocess.TimeoutExpired:
+            # Some desktop handlers wait until the application exits.
+            threading.Thread(target=process.wait, daemon=True).start()
+    except OSError as exc:
+        raise LibraryError(message) from exc
+    return {}
 
 
 def stamp(root, relative, *, extensions=KINDS):

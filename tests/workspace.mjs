@@ -23,6 +23,7 @@ page.setDefaultTimeout(5000);
 const project = mkdtempSync(join(tmpdir(), "folio-library-"));
 mkdirSync(join(project, "research"));
 writeFileSync(join(project, "research", "Notes.md"), "# Research\n\nData from disk.");
+writeFileSync(join(project, "research", "Field report.pdf"), Buffer.from("%PDF-1.7"));
 const app = spawn(
   "python3",
   ["-m", "folio", "--port", "0", "--demo", "--test-delay", "0.35", "--project", project],
@@ -137,6 +138,29 @@ try {
   await find("#source-list summary").filter({ hasText: "research" }).waitFor();
   assert.equal(await find("#project-root").textContent(), project);
   assert.ok(!(await find("#source-list").textContent()).includes("demo.sqlite"));
+  const launches = [];
+  const mockDesktop = async (route) => {
+    const data = route.request().postDataJSON();
+    if (!["open_external", "show_folder"].includes(data.op)) return route.continue();
+    launches.push(data);
+    await route.fulfill({ json: {} });
+  };
+  await page.route("**/library", mockDesktop);
+  const report = "research/Field report.pdf";
+  for (const action of ["file-open", "file-folder"]) {
+    const before = launches.length;
+    await click('#source-list button[title="' + report + '"]');
+    await find("#file-options").waitFor();
+    assert.equal(launches.length, before);
+    assert.equal(await find("#file-path").textContent(), join(project, report));
+    if (!before) await shot("external-file");
+    await click("#" + action);
+    await find("#file-options").waitFor({ state: "hidden" });
+    assert.equal(launches.at(-1).path, report);
+    assert.ok(launches.at(-1).version);
+  }
+  assert.deepEqual(launches.map((item) => item.op), ["open_external", "show_folder"]);
+  await page.unroute("**/library", mockDesktop);
   await click('#source-list button[title="research/Notes.md"]');
   await find("#source-body h1").waitFor();
   assert.match(await find("#source-body").textContent(), /Data from disk/);
@@ -271,7 +295,7 @@ try {
   assert.match(await find("#log .reply").last().textContent(), /Test reply/);
   await click("#refresh-files");
   assert.deepEqual(await find("#sources option").allTextContents(), filesBeforeChat);
-  assert.equal(await find("#source-list button").count(), 3);
+  assert.equal(await find("#source-list button").count(), 4);
   assert.equal(await page.getByText("Open in artefacts", { exact: true }).count(), 0);
   assert.ok(!(await find("#source-list").textContent()).includes("Which detail stands out?"));
   await shot("library");

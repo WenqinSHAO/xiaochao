@@ -154,11 +154,10 @@ def prepare_request(data, doc, parent=None, sources=None, db=None, root=None):
                 run["context"]["selection"] = selection
     if data.get("projectAccess") is True:
         run["projectAccess"] = True
-    if mode == "command" or run.get("projectAccess") or run.get("document") or any(
-            ext in prompt.lower() for ext in project.TOOL_KINDS):
+    if mode == "command" or run.get("projectAccess") or run.get("document") or re.search(r"\w\.\w", prompt):
         run["fileAccess"] = True
         if root:
-            hint = project.path_hint(root, prompt)
+            hint = project.path_hint(root, prompt, project.database_name(db))
             if hint:
                 run["context"]["fileMatch"] = hint
     if data.get("shortcut"):
@@ -590,7 +589,10 @@ class Store:
 
     def artefacts(self, data, render=None):
         if data["op"] == "tree":
-            return {"items": project.scan(self.root), "warnings": self.annotation_warnings}
+            return {"items": project.scan(self.root, self.path.name), "warnings": self.annotation_warnings}
+        if data["op"] in ("open_external", "show_folder"):
+            return project.desktop(self.root, data["path"], data.get("version"),
+                                   data["op"] == "show_folder", self.path.name)
         with self.transaction() as db:
             if data["op"] == "preview":
                 validate(data["doc"])
@@ -929,16 +931,14 @@ class Store:
                 result = tools.read(run, name, args, original(db, run), db, self.root)
             except ValueError:
                 raise Invalid("Invalid read request. Check the tool parameters and available scope.") from None
-            image = None
-            if isinstance(result, dict) and "_image" in result:
-                result = dict(result)
-                image = result.pop("_image")
-            reads.append(dict(tool=name, arguments=args, result=result))
+            # Keep raw payloads out of SQLite and the browser's context inspector.
+            recorded = {k: v for k, v in result.items() if k not in ("_image", "base64")}
+            reads.append(dict(tool=name, arguments=args, result=recorded))
             run["activity"] = "read"
             if name in ("search_project", "read_artefact", "search_artefact", "read_source", "read_image"):
                 run["manual"] = True
             put(db, run)
-            return dict(result, _image=image) if image is not None else result
+            return result
 
     def _resolve_command(self, db, run, result):
         require(isinstance(result, dict), "Invalid command reply.")

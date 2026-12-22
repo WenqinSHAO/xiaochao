@@ -2,9 +2,10 @@
 import base64
 import hashlib
 import re
+import time
 from pathlib import Path
 
-from . import media, project
+from . import artefact_reader, media, project
 from .context import find_blocks, manuscript, passage
 
 
@@ -25,10 +26,11 @@ MANUSCRIPT = [
 
 PROJECT = [
     tool("list_project", "List visible project files, start at 0.", start="integer"),
-    tool("search_project", "Find literal text in project files. Start at file 0, follow next for more.",
+    tool("search_project", "Find literal text in readable project files. Skips binary content. Start at file 0, follow next for more.",
          query="string", start="integer"),
 ]
-FILE = tool("read_artefact", "Read a project-relative text file or static SVG plot. Offset 0 starts at the beginning.",
+FILE = tool("read_artefact", "Read any project file. Returns text (including SVG, PDF and Office text when available) "
+            "or a base64 byte range for binary/large files. Start at offset 0, follow nextOffset. Use read_image for pictures.",
             path="string", offset="integer")
 FIND = tool("search_artefact", "Search within one permitted file for literal text. "
             "Use offset 0 to start, then read_artefact around result offsets.",
@@ -118,17 +120,16 @@ def image_read(run, path, root):
                   data_url="data:" + mime + ";base64," + base64.b64encode(data).decode("ascii")))
 
 
-def project_read(run, name, args, root):
+def project_read(run, name, args, root, database):
     if name in ("read_artefact", "search_artefact"):
         path = args["path"]
-        if path.casefold().endswith(".folio.md") or not allowed_path(run, path):
+        if not project.visible(path, database) or not allowed_path(run, path):
             raise ValueError
-        if Path(path).suffix.lower() in media.RASTER:
-            raise project.LibraryError("Use read_image to view raster images.")
-        try:
-            text, digest, _, _ = project.read(root, path, extensions=project.TOOL_KINDS)
-        except project.LibraryError:
-            raise project.LibraryError("Cannot read that file. Check its exact relative path and spelling with the writer.") from None
+        digest, text = artefact_reader.read(root, path, args["offset"])
+        if isinstance(text, dict):
+            if name == "search_artefact":
+                raise project.LibraryError("No searchable text. Use read_artefact for byte ranges.")
+            return dict(file_info(run, path, digest, ""), **text)
         info = file_info(run, path, digest, text)
         if name == "search_artefact":
             info["matches"] = []
@@ -140,8 +141,7 @@ def project_read(run, name, args, root):
                 info["matches"].append(dict(offset=offset, preview=text[offset:match.end()+100]))
             return info
         return dict(info, **excerpt(text, args["offset"]))
-    files = project.scan(root, extensions=project.TOOL_KINDS if name == "list_project"
-                         else project.TEXT_TOOL_KINDS)
+    files = project.scan(root, database)
     start = args["start"]
     if name == "list_project":
         page = dict(paths=[item["path"] for item in files[start:start+30]])
@@ -151,17 +151,25 @@ def project_read(run, name, args, root):
     page = dict(results=[])
     pattern = re.compile(re.escape(args["query"]), re.I)
     size = 0
+    deadline = time.monotonic() + 2
     for i, item in enumerate(files[start:], start):
-        if i-start >= 40 or size >= 2_000_000 or len(page["results"]) >= 8:
+        if i-start >= 40 or size >= 2_000_000 or time.monotonic() >= deadline or len(page["results"]) >= 8:
             page["next"] = i
             break
         path = item["path"]
+        suffix = Path(path).suffix.lower()
+        if suffix in media.RASTER or item["bytes"] > artefact_reader.MAX_INPUT:
+            page["skipped"] = page.get("skipped", 0) + 1
+            continue
+        size += item["bytes"]
         try:
-            text, digest, _, _ = project.read(root, path, extensions=project.TOOL_KINDS)
+            digest, text = artefact_reader.read(root, path, 0)
         except project.LibraryError:
             page["skipped"] = page.get("skipped", 0) + 1
             continue
-        size += len(text)
+        if isinstance(text, dict):
+            page["skipped"] = page.get("skipped", 0) + 1
+            continue
         match = pattern.search(text)
         if match:
             start_at = max(0, match.start()-64)
@@ -181,7 +189,7 @@ def read(run, name, args, doc, db, root):
         if params[key]["type"] == "integer":
             if type(value) is not int or value < (-1 if name == "read_source" and key == "offset" else 0):
                 raise ValueError
-        elif not isinstance(value, str) or not value.strip() or len(value) > (500 if key == "path" else 120):
+        elif not isinstance(value, str) or not value.strip() or len(value) > (4096 if key == "path" else 120):
             raise ValueError
     if name == "read_editorial":
         from .context import compact
@@ -203,7 +211,7 @@ def read(run, name, args, doc, db, root):
     if name == "read_image":
         return image_read(run, args["path"], root)
     if name in ("read_artefact", "search_artefact", "list_project", "search_project"):
-        return project_read(run, name, args, root)
+        return project_read(run, name, args, root, project.database_name(db))
     blocks = manuscript(doc)
     if name == "read_passage":
         return passage(blocks, **args)
